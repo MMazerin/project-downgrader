@@ -21,7 +21,7 @@ record Engine(Version Version, string Exe, string Id, string Family)
         return $"Studio {release}  ·  UE {Version}";
     }
     public bool CanTarget(Engine target) => target.Version.Minor < Version.Minor &&
-        (Family == "Epic" || target.Family == Family);
+        (Family == "Epic" || target.Family == Family || target.Family=="Epic");
 
     public static List<Engine> Scan()
     {
@@ -197,6 +197,9 @@ static class Migration
         }
         foreach(var item in PluginAudit.Scan(Path.Combine(root,"Snapshot"),stop,Path.Combine(root,"Porting")))
             Issue(item.package[..item.package.LastIndexOf('.')],item.reason);
+        if(source.Family!="Epic" && target.Family=="Epic")
+            warnings.Add(T("Les modules de plateau sont exclus. Vérifier leurs acteurs et Blueprints.",
+                           "Studio modules excluded. Check associated actors and Blueprints."));
         if(target.Family!="Epic")
             warnings.Add(T("Plateau expérimental. Reconfigurer caméras, tracking, entrées et sorties.",
                            "Experimental broadcast target. Reconfigure cameras, tracking, inputs and outputs."));
@@ -212,6 +215,10 @@ static class Migration
                 "-abslog="+FileIn(stage+".log"),"-nullrhi","-unattended","-nop4","-nosplash","-NoSound",
                 "-ExecCmds=Interchange.FeatureFlags.Import.FBX 0"}) psi.ArgumentList.Add(arg);
             if(engine.Family=="Pixotope") psi.ArgumentList.Add("-DisablePlugins=LatencyCalibration");
+            psi.Environment["PIP_NO_INDEX"]="1";
+            psi.Environment["PIP_DISABLE_PIP_VERSION_CHECK"]="1";
+            psi.ArgumentList.Add("-NoAnalytics");
+            psi.ArgumentList.Add("-NoCrashDialog");
             psi.Environment["PD_LANG"] = T("fr","en");
             psi.Environment["PD_ROOT"] = work;
             psi.Environment["PD_STAGE"] = stage;
@@ -231,8 +238,12 @@ static class Migration
             if(File.Exists(issuesPath))
                 foreach (var line in JsonSerializer.Deserialize<string[][]>(File.ReadAllText(issuesPath))!)
                     Issue(line[0],phase+" · "+string.Join(" · ",line.Skip(1)));
-            if (p.ExitCode != 0 || !File.Exists(manifest))
+            bool completedWithErrors=p.ExitCode==1 && File.Exists(issuesPath) &&
+                File.ReadLines(FileIn(stage+".log")).Any(line=>line.EndsWith("LogPython: PD_OK_"+stage,StringComparison.Ordinal));
+            if ((p.ExitCode != 0 && !completedWithErrors) || !File.Exists(manifest))
                 throw new Exception($"{phase} · {T("échec","failed")} ({p.ExitCode}) · {FileIn(stage+".log")}");
+            if(completedWithErrors)
+                warnings.Add(phase+T(" · Unreal a signalé des erreurs. Voir "," · Unreal reported errors. See ")+FileIn(stage+".log"));
             if (File.ReadLines(FileIn(stage+".log")).Any(line=>line.Contains("No smoothing group information")))
                 warnings.Add(phase+T(" · FBX sans groupes de lissage. Vérifier les normales."," · Missing FBX smoothing groups. Check normals."));
             var rows=JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(manifest));

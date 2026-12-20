@@ -354,7 +354,10 @@ def export(path, index):
     check(ext, kind + msg(" non pris en charge", " unsupported"))
     task = u.AssetExportTask()
     task.object = obj
-    task.filename = file(str(index) + ext)
+    # UE 5.1 Interchange can ignore destination_name and use the file stem.
+    directory = file(str(index))
+    os.makedirs(directory, exist_ok=True)
+    task.filename = os.path.join(directory, name.rsplit("/", 1)[-1] + ext)
     task.automated = True
     task.prompt = False
     if kind == "StaticMesh":

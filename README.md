@@ -1,6 +1,6 @@
 # Project Downgrader
 
-**Windows x64 · UE 5 · English / Français · 0.6.0**
+**Windows x64 · UE 5 · English / Français · 0.6.1**
 
 Recover a scene and simple Actor Blueprints from a newer Unreal Engine project in an older editor. Project Downgrader creates a separate project, rebuilds supported content, then restarts the target editor to check what actually loads. It leaves the original files in place.
 
