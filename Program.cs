@@ -6,6 +6,15 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        if(args is ["--report", var reportFile])
+        {
+            if(!File.Exists(reportFile)) return 1;
+            ApplicationConfiguration.Initialize();
+            var dashboard=new Dashboard();
+            dashboard.Shown+=(_,_)=>dashboard.BeginInvoke(()=>dashboard.Review(Path.GetFullPath(reportFile)));
+            Application.Run(dashboard);
+            return 0;
+        }
         bool strict=args.LastOrDefault()=="--strict";
         if(strict) args=args[..^1];
         if (args.Length is 3 or 4)
@@ -134,10 +143,10 @@ class Dashboard : Form
         language.SelectedIndex=English?1:0;
     }
 
-    void Review()
+    public void Review(string existing=null)
     {
-        string file=Path.Combine(last,"Bilan-Report.json");
-        if(last=="" || !File.Exists(file))
+        string file=existing ?? Path.Combine(last,"Bilan-Report.json");
+        if(existing==null && (last=="" || !File.Exists(file)))
         {
             using var picker=new OpenFileDialog{Filter="Bilan / Report|Bilan-Report.json"};
             if(picker.ShowDialog(this)!=DialogResult.OK) return;
@@ -146,6 +155,8 @@ class Dashboard : Form
         try
         {
             using var viewer=new ReviewWindow(file,this);
+            last=Path.GetDirectoryName(file)!;
+            show.Enabled=true;
             viewer.ShowDialog(this);
         }
         catch(Exception ex){journal.AppendText(Environment.NewLine+ex.Message);}

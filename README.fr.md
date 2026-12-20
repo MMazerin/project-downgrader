@@ -8,6 +8,8 @@ Project Downgrader reconstruit une scène et certains Blueprints Actor dans une 
 
 **Bêta de récupération sélective.** La vérification contrôle le rechargement sur disque et certaines propriétés. Elle ne garantit ni le rendu, ni la logique en jeu, ni une conversion intégrale.
 
+Les cartes utilisent le chargement direct des ressources du moteur et conservent les canaux des couleurs des lumières. Les courbes internes de timeline UE 5.1 peuvent être référencées par les acteurs des niveaux après compilation. Pour ouvrir directement un bilan, utiliser `Downgrader.exe --report "D:\Recuperation\Bilan-Report.json"`.
+
 Dans **Voir le rapport**, choisir un état, chercher un chemin ou un diagnostic et sélectionner une ligne pour lire les détails. Au démarrage, ce bouton ouvre aussi un fichier `Bilan-Report.json` existant. Les diagnostics conservent la langue de la conversion. Le rapport texte reste disponible dans le dossier de sortie. Choisir une destination sans lien symbolique ni jonction.
 
 Chaque fichier inventorié apparaît une seule fois dans le JSON. Les quatre compteurs sont exclusifs. Le total « Relus » du rapport texte additionne `reloaded` (sans signalement) et `partial` (avec réserves). Les autres états sont `failed` et `unverified`. Les avertissements généraux figurent dans `warnings`. Garder ces fichiers en local, ils contiennent des chemins de travail.

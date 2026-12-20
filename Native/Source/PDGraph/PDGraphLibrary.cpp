@@ -197,7 +197,8 @@ bool UPDGraphLibrary::RestoreTimeline(UBlueprint* Blueprint, const FString& Labe
     {
         const bool External=Curves[I+1].StartsWith(TEXT("/Game/"));
         UCurveFloat* Curve=External ? LoadObject<UCurveFloat>(nullptr,*Curves[I+1]) :
-            NewObject<UCurveFloat>(Blueprint->GeneratedClass,NAME_None,RF_Transactional);
+            // Placed timeline components reference this curve from the level package.
+            NewObject<UCurveFloat>(Blueprint->GeneratedClass,NAME_None,RF_Transactional | RF_Public);
         if (!Curve || (!External && !RestoreCurve(Curve,{Curves[I+1]}))) return false;
         FTTFloatTrack& T=Timeline->FloatTracks.AddDefaulted_GetRef();
         T.CurveFloat=Curve;

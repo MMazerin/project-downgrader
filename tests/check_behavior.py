@@ -24,6 +24,8 @@ mi = u.EditorAssetLibrary.load_asset("/Game/Looks/PaintInstance")
 assert u.MaterialEditingLibrary.get_material_instance_scalar_parameter_value(mi, "Finish") == 0.75
 lamp = next(x for x in actors if isinstance(x, u.PointLight))
 assert lamp.light_component.get_editor_property("intensity") == 2468
+color = lamp.light_component.get_editor_property("light_color")
+assert (color.r, color.g, color.b, color.a) == (231, 127, 38, 255)
 camera = next(x for x in actors if isinstance(x, u.CameraActor))
 assert camera.camera_component.get_editor_property("field_of_view") == 62
 u.log("PD_BEHAVIOR_OK")

@@ -284,8 +284,13 @@ def snapshot(a):
     return data
 
 
-def spawn(data):
+def spawn(data, current_world):
     kind = data["kind"]
+    def load_reference(path):
+        # Engine content may be absent from the editor asset registry in commandlets.
+        return u.load_asset(path) if path.startswith("/Engine/") else assets.load_asset(path)
+    if kind == "StaticMeshActor":
+        mesh = check(load_reference(data["mesh"]), data["mesh"])
     if kind == "DecalActor" and data["material"]:
         mat = check(u.load_asset(data["material"]), data["material"])
     cls = (assets.load_blueprint_class(data["blueprint"]) if kind == "Blueprint" else getattr(u, kind))
@@ -295,10 +300,14 @@ def spawn(data):
     a.set_actor_scale3d(u.Vector(*data["scale"]))
     a.set_actor_label(data["label"])
     if kind == "StaticMeshActor":
-        a.static_mesh_component.set_static_mesh(check(assets.load_asset(data["mesh"]), data["mesh"]))
+        a.static_mesh_component.set_static_mesh(mesh)
         for index, path in enumerate(data["overrides"]):
             if path:
-                a.static_mesh_component.set_material(index, check(assets.load_asset(path), path))
+                material = load_reference(path)
+                if material:
+                    a.static_mesh_component.set_material(index, material)
+                else:
+                    report.append([current_world, data["label"], msg("Matériau absent", "Missing material"), str(index), path])
     elif kind in ("DecalActor", "ExponentialHeightFog"):
         c = a.get_component_by_class(u.DecalComponent if kind == "DecalActor" else u.ExponentialHeightFogComponent)
         if kind == "DecalActor":
@@ -312,7 +321,8 @@ def spawn(data):
         for key, value in data["settings"].items():
             c.set_editor_property(key, value)
         if "color" in data:
-            c.set_editor_property("light_color", u.Color(*data["color"]))
+            red, green, blue, alpha = data["color"]
+            c.set_editor_property("light_color", u.Color(r=red, g=green, b=blue, a=alpha))
 
 
 def helper():
@@ -1090,7 +1100,7 @@ def rebuild(row):
         check(levels.new_level(name), name)
         for data in row["actors"]:
             try:
-                spawn(data)
+                spawn(data, name)
             except Exception as exc:
                 report.append([name, data["label"], str(exc)])
         check(levels.save_current_level(), name)

@@ -18,6 +18,8 @@ Project Downgrader reconstruit les éléments compatibles d’un projet Unreal E
 
 **Bêta de récupération sélective.** La vérification contrôle le rechargement sur disque et certaines propriétés. Elle ne garantit ni le rendu, ni la logique en jeu, ni une conversion intégrale.
 
+Les cartes utilisent le chargement direct des ressources du moteur et conservent les canaux des couleurs des lumières. Les courbes internes de timeline UE 5.1 peuvent être référencées par les acteurs des niveaux après compilation. Pour ouvrir directement un bilan, utiliser `Downgrader.exe --report "D:\Recuperation\Bilan-Report.json"`.
+
 Dans **Voir le rapport**, choisir un état, chercher un chemin ou un diagnostic et sélectionner une ligne pour lire les détails. Au démarrage, ce bouton ouvre aussi un fichier `Bilan-Report.json` existant. Les diagnostics conservent la langue de la conversion. Le rapport texte reste disponible dans le dossier de sortie. Choisir une destination sans lien symbolique ni jonction.
 
 Chaque fichier inventorié apparaît une seule fois dans le JSON. Les quatre compteurs sont exclusifs. Le total « Relus » du rapport texte additionne `reloaded` (sans signalement) et `partial` (avec réserves). Les autres états sont `failed` et `unverified`. Les avertissements généraux figurent dans `warnings`. Garder ces fichiers en local, ils contiennent des chemins de travail.
@@ -62,6 +64,8 @@ Project Downgrader rebuilds supported Unreal Engine 5 content in an older editor
 ### Release notes 0.11.0-beta.1
 
 **Selective recovery beta.** Verification checks disk reloads and selected properties. It cannot guarantee rendering, gameplay behavior or complete project conversion.
+
+Maps now load engine assets directly and preserve light color channels. UE 5.1 internal timeline curves can be referenced by level actors after compilation. To open a report directly, use `Downgrader.exe --report "D:\Recovery\Bilan-Report.json"`.
 
 In **View report**, filter by status, search for a path or diagnostic and select a row for details. At startup this button can also open an existing `Bilan-Report.json` file. Diagnostics retain the language used during conversion. The text report remains in the output directory. Choose a destination without symbolic links or junctions.
 

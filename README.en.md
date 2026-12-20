@@ -10,6 +10,8 @@ Recover a scene and simple Actor Blueprints from a newer Unreal Engine project i
 
 **Selective recovery beta.** Verification checks disk reloads and selected properties. It cannot guarantee rendering, gameplay behavior or complete project conversion.
 
+Maps now load engine assets directly and preserve light color channels. UE 5.1 internal timeline curves can be referenced by level actors after compilation. To open a report directly, use `Downgrader.exe --report "D:\Recovery\Bilan-Report.json"`.
+
 In **View report**, filter by status, search for a path or diagnostic and select a row for details. At startup this button can also open an existing `Bilan-Report.json` file. Diagnostics retain the language used during conversion. The text report remains in the output directory. Choose a destination without symbolic links or junctions.
 
 Each inventoried file appears once in the JSON report. The four counts are mutually exclusive. The text report’s “Reloaded” total combines `reloaded` (no issues reported) and `partial` (issues reported). The other states are `failed` and `unverified`. General warnings appear in `warnings`. Keep reports local because they contain working paths.
