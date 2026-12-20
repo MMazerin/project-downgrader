@@ -1,3 +1,4 @@
+using static Language;
 using System.Diagnostics;
 
 static class Program
@@ -5,11 +6,12 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
-        if (args.Length == 3)
+        if (args.Length is 3 or 4)
         {
             try
             {
-                Migration.Run(args[0],args[2],Engine.Scan().Single(e=>e.Version.ToString(2)==args[1]), Console.WriteLine);
+                if(args.Length==4) English=args[3]=="en";
+                Migration.Run(args[0],args[2],Engine.Scan().Single(e=>e.Id==args[1]), Console.WriteLine);
                 return 0;
             }
             catch(Exception e) { Console.Error.WriteLine(e); return 1; }
@@ -22,122 +24,160 @@ static class Program
 
 class Dashboard : Form
 {
-    readonly TextBox project = new(), output = new();
-    readonly ComboBox target = new() {DropDownStyle=ComboBoxStyle.DropDownList};
-    readonly Label state = new();
-    readonly TextBox journal = new() { ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical };
-    readonly Button start = new(), show = new(), cancel = new();
+    readonly TextBox project=new(), output=new(), journal=new(){ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical};
+    readonly ComboBox target=new(){DropDownStyle=ComboBoxStyle.DropDownList}, language=new(){DropDownStyle=ComboBoxStyle.DropDownList};
+    readonly Button start=new(), cancel=new(), show=new(), report=new();
+    readonly Label state=new();
+    readonly List<Action> translate=new();
     CancellationTokenSource cancellation;
     bool busy;
-    string last = "";
+    string last="", reportPath="";
+    readonly string preference=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ProjectDowngrader","language.txt");
 
     public Dashboard()
     {
-        Text = "Project Downgrader   /   0.1.0";
-        Font = new Font("Segoe UI",10);
-        BackColor = Color.FromArgb(22,28,37);
-        ForeColor = Color.WhiteSmoke;
-        ClientSize = new Size(720,580);
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
-        StartPosition = FormStartPosition.CenterScreen;
-        AutoScaleMode = AutoScaleMode.Dpi;
-        var mint = Color.FromArgb(99,228,198);
-        void Place(Control c,int x,int y,int w,int h)
+        Text="Project Downgrader   /   0.2.0 Alpha";
+        Font=new Font("Segoe UI",10);
+        BackColor=Color.FromArgb(22,28,37);
+        ForeColor=Color.WhiteSmoke;
+        ClientSize=new Size(794,666);
+        AutoScroll=true;
+        AutoScaleDimensions=new SizeF(96,96);
+        AutoScaleMode=AutoScaleMode.Dpi;
+        StartPosition=FormStartPosition.CenterScreen;
+        var mint=Color.FromArgb(99,228,198);
+        var amber=Color.FromArgb(252,199,119);
+        void Place(Control c,int x,int y,int w,int h,string fr="",string en="")
         {
             c.SetBounds(x,y,w,h);
             Controls.Add(c);
+            if(fr!="") translate.Add(()=>c.Text=T(fr,en));
         }
-        void LabelAt(string text,int y) => Place(new Label {Text=text},30,y,660,25);
-        void ActionAt(Button b,string text,int x,int y,int width, EventHandler handler)
+        void ButtonAt(Button b,int x,int y,int w,string fr,string en,EventHandler click)
         {
-            b.Text=text;
             b.FlatStyle=FlatStyle.Flat;
             b.FlatAppearance.BorderSize=0;
             b.BackColor=Color.FromArgb(47,62,81);
-            b.Click+=handler;
-            Place(b,x,y,width,34);
+            b.Click+=click;
+            Place(b,x,y,w,36,fr,en);
         }
-        Place(new Label {Text="Project Downgrader",Font=new Font("Segoe UI",21,FontStyle.Bold)},27,17,500,49);
-        Place(new Label {Text="UE 5   /   ALPHA",ForeColor=mint},570,34,120,26);
-        LabelAt("Projet source   ·   Unreal Engine standard",82);
-        Place(project,30,110,530,30);
-        ActionAt(new(),"Parcourir…",570,106,120,(_,_)=>{
-            using var d=new OpenFileDialog { Filter="Projet Unreal|*.uproject" };
+        Place(new Label {Text="Project Downgrader",Font=new Font("Segoe UI",21,FontStyle.Bold)},27,16,365,48);
+        Place(new Label {Text="UE 5   /   0.2 ALPHA",ForeColor=mint},398,32,175,27);
+        Place(language,614,27,150,30);
+        language.Items.AddRange(new[]{"Français","English"});
+        Place(new Label(),30,81,690,25,"Projet source   ·   Ferme le projet avant la copie","Source project   ·   Close the project before copying");
+        Place(project,30,110,590,30);
+        ButtonAt(new(),634,105,130,"Parcourir…","Browse…",(_,_)=>{
+            using var d=new OpenFileDialog{Filter=T("Projet Unreal","Unreal project")+"|*.uproject"};
             if(d.ShowDialog()==DialogResult.OK) project.Text=d.FileName;
         });
-        Place(state,30,158,285,30);
-        Place(target,320,154,240,30);
-        ActionAt(new(),"Actualiser",570,150,120,(_,_)=>RefreshEngines());
-        LabelAt("Dossier de sortie   ·   Un nouveau sous-dossier sera créé",203);
-        Place(output,30,231,530,30);
+        Place(state,30,161,281,28);
+        Place(target,310,157,310,30);
+        target.DropDownWidth=450;
+        ButtonAt(new(),634,152,130,"Actualiser","Refresh",(_,_)=>RefreshEngines());
+        Place(new Label(),30,208,715,25,"Destination   ·   Un nouveau dossier sera créé","Destination   ·   A new folder will be created");
+        Place(output,30,238,590,30);
         output.Text=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"UE-Recovery");
-        ActionAt(new(),"Choisir…",570,227,120,(_,_)=>{
+        ButtonAt(new(),634,233,130,"Choisir…","Choose…",(_,_)=>{
             using var d=new FolderBrowserDialog();
             if(d.ShowDialog()==DialogResult.OK) output.Text=d.SelectedPath;
         });
-        Place(new Label {Text="Reconstruction partielle des décors statiques, textures et sons. Les Blueprints, matériaux, plugins et le code restent à reprendre. Ferme le projet avant la copie.",ForeColor=Color.LightSteelBlue},30,280,660,58);
-        ActionAt(start,"Reconstruire une copie",30,345,245,async (_,_)=>await Launch());
+        void Row(int y,Color color,string fr,string en,string detail,string translation)
+        {
+            Place(new Label{ForeColor=color},30,y,160,29,fr,en);
+            Place(new Label(),195,y,569,29,detail,translation);
+        }
+        Row(296,mint,"Reconstruction","Rebuilt","Décors statiques, positions et couleurs de base unies","Static meshes, transforms and solid base colors");
+        Row(329,amber,"Expérimental","Experimental","Textures, sons et décors Aximmetry / Pixotope","Textures, audio and Aximmetry / Pixotope sets");
+        Row(362,Color.LightSteelBlue,"À reprendre","Manual work","Blueprints, shaders complexes, code, plugins et réglages plateau","Blueprints, complex shaders, code, plugins and broadcast settings");
+        ButtonAt(start,30,407,216,"Reconstruire une copie","Rebuild a copy",async (_,_)=>await Launch());
         start.BackColor=mint;
         start.ForeColor=BackColor;
-        ActionAt(show,"Ouvrir le résultat",505,345,185,(_,_)=>Process.Start(new ProcessStartInfo(last){UseShellExecute=true}));
-        show.Enabled=false;
-        ActionAt(cancel,"Arrêter",290,345,110,(_,_)=>cancellation?.Cancel());
-        cancel.Enabled=false;
+        ButtonAt(cancel,258,407,101,"Arrêter","Stop",(_,_)=>cancellation?.Cancel());
+        ButtonAt(report,420,407,156,"Voir le rapport","View report",(_,_)=>Open(reportPath));
+        ButtonAt(show,588,407,176,"Ouvrir le dossier","Open folder",(_,_)=>Open(last));
+        cancel.Enabled=report.Enabled=show.Enabled=false;
         journal.BackColor=Color.FromArgb(13,18,24);
         journal.ForeColor=mint;
         journal.BorderStyle=BorderStyle.None;
-        Place(journal,30,402,660,150);
+        Place(journal,30,466,734,172);
+        journal.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top|AnchorStyles.Bottom;
+        MinimumSize=Size;
         project.TextChanged+=(_,_)=>RefreshEngines();
         FormClosing+=(_,e)=>e.Cancel=busy;
-        RefreshEngines();
+        try {if(File.Exists(preference)) English=File.ReadAllText(preference)=="en";} catch(IOException){}
+        language.SelectedIndexChanged+=(_,_)=>{
+            English=language.SelectedIndex==1;
+            translate.ForEach(update=>update());
+            RefreshEngines();
+            try {
+                Directory.CreateDirectory(Path.GetDirectoryName(preference)!);
+                File.WriteAllText(preference,English?"en":"fr");
+            } catch(Exception ex){journal.AppendText(ex.Message);}
+        };
+        language.SelectedIndex=English?1:0;
+    }
+
+    void Open(string file)
+    {
+        try { Process.Start(new ProcessStartInfo(file){UseShellExecute=true}); }
+        catch(Exception ex){journal.AppendText(ex.Message);}
     }
 
     void RefreshEngines()
     {
+        var previous=target.SelectedItem as Engine;
         target.Items.Clear();
         start.Enabled=false;
-        state.Text="Sélectionne un projet";
-        if (!File.Exists(project.Text)) return;
+        state.Text=T("Sélectionne un projet","Select a project");
+        journal.Text=T("Le rapport détaillera les éléments manquants ou incomplets.","The report will list missing and partially recovered items.");
+        if(!File.Exists(project.Text)) return;
         try
         {
-            var v=Migration.Source(project.Text);
             var engines=Engine.Scan();
-            state.Text=$"UE {v}    →    Version cible";
-            if (!engines.Any(e=>e.Version.Minor==v.Minor)) throw new Exception($"UE {v} introuvable.");
-            foreach(var e in engines.Where(e=>e.Version.Minor<v.Minor)) target.Items.Add(e);
-            if(target.Items.Count==0) throw new Exception("Aucune version antérieure détectée.");
-            target.SelectedIndex=0;
+            var source=Migration.Source(project.Text,engines);
+            state.Text=$"{source.Family} {source.Version}   →   {T("Cible","Target")}";
+            foreach(var e in engines.Where(source.CanTarget)) target.Items.Add(e);
+            if(target.Items.Count==0) throw new Exception(T("Aucun moteur antérieur compatible.","No compatible older engine."));
+            if(previous!=null && target.Items.Contains(previous)) target.SelectedItem=previous;
+            else if(source.Family!="Epic" || ((Engine)target.Items[0]).Family=="Epic") target.SelectedIndex=0;
             start.Enabled=true;
-            journal.Clear();
+            journal.AppendText(Environment.NewLine+T("Source","Source")+" · "+source.Id);
         }
-        catch(Exception ex) {journal.Text=ex.Message;}
+        catch(Exception ex){journal.Text=ex.Message;}
     }
 
     async Task Launch()
     {
-        if (target.SelectedItem is not Engine engine || string.IsNullOrWhiteSpace(output.Text)) return;
-        string path=project.Text, dest=output.Text;
+        if(target.SelectedItem is not Engine engine || string.IsNullOrWhiteSpace(output.Text)){
+            journal.Text=T("Choisis un moteur et un dossier.","Choose an engine and destination folder.");
+            return;
+        }
+        string path=project.Text,dest=output.Text;
         busy=true;
         cancellation=new();
         journal.Clear();
+        last=reportPath="";
         foreach(Control c in Controls) if(c is not Label && c!=journal) c.Enabled=false;
         cancel.Enabled=true;
         try
         {
-            last=await Task.Run(()=>Migration.Run(path,dest,engine,
-                line=>Invoke(()=>journal.AppendText(line+Environment.NewLine)),cancellation.Token));
-            journal.AppendText("Consulte Rapport.txt avant d’ouvrir Recovered.");
+            await Task.Run(()=>Migration.Run(path,dest,engine,
+                line=>Invoke(()=>journal.AppendText(line+Environment.NewLine)),
+                cancellation.Token,file=>{
+                    reportPath=file;
+                    last=Path.GetDirectoryName(file)!;
+                }));
         }
-        catch(OperationCanceledException) {last=""; journal.AppendText("Arrêt demandé. Copie incomplète à écarter.");}
-        catch(Exception ex) {last=""; journal.AppendText(ex.Message);}
+        catch(OperationCanceledException){journal.AppendText(T("Copie interrompue. Ne pas utiliser.","Cancelled. Discard this copy."));}
+        catch(Exception ex){journal.AppendText(ex.Message);}
         finally
         {
             busy=false;
             foreach(Control c in Controls) c.Enabled=true;
             cancel.Enabled=false;
             cancellation.Dispose();
-            show.Enabled=last!="";
+            show.Enabled=report.Enabled=File.Exists(reportPath);
         }
     }
 }

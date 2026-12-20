@@ -1,74 +1,102 @@
+using Microsoft.Win32;
+using static Language;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Reflection;
 
-record Engine(Version Version, string Exe)
+static class Language
 {
-    public override string ToString() => $"Unreal Engine {Version}";
+    public static bool English = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "fr";
+    public static string T(string fr,string en) => English ? en : fr;
+    public static string Report => T("Rapport.txt","Report.txt");
+}
+
+record Engine(Version Version, string Exe, string Id, string Family)
+{
+    public override string ToString() => Family=="Epic" ? $"Unreal Engine {Version}" : $"{Id}  ·  UE {Version}";
+    public bool CanTarget(Engine target) => target.Version.Minor < Version.Minor &&
+        (Family == "Epic" || target.Family == Family);
 
     public static List<Engine> Scan()
     {
-        var roots = DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed)
-            .SelectMany(d => new[] { @"Epic Games", @"Program Files\Epic Games" }
-            .Select(folder => Path.Combine(d.Name, folder))).Where(Directory.Exists);
         var engines = new List<Engine>();
-        foreach (var root in roots)
-        foreach (var dir in Directory.GetDirectories(root, "UE_5.*"))
+        void Add(string dir,string family,string id)
         {
             string exe = Path.Combine(dir, @"Engine\Binaries\Win64\UnrealEditor-Cmd.exe");
             string build = Path.Combine(dir, @"Engine\Build\Build.version");
-            if (!File.Exists(exe) || !File.Exists(build)) continue;
+            if (!File.Exists(exe) || !File.Exists(build)) return;
             var json = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(build));
-            if (!json.GetProperty("BranchName").GetString()!.StartsWith("++UE5+Release-")) continue;
-            engines.Add(new(new Version(5,json.GetProperty("MinorVersion").GetInt32(),
-                json.GetProperty("PatchVersion").GetInt32()),exe));
+            if (json.GetProperty("MajorVersion").GetInt32()!=5) return;
+            if (family=="Epic" && !json.GetProperty("BranchName").GetString()!.StartsWith("++UE5+Release-")) return;
+            var v=new Version(5,json.GetProperty("MinorVersion").GetInt32(),json.GetProperty("PatchVersion").GetInt32());
+            engines.Add(new(v,exe,id??v.ToString(2),family));
         }
-        return engines.OrderByDescending(e => e.Version).ToList();
+        foreach(var d in DriveInfo.GetDrives().Where(d=>d.DriveType==DriveType.Fixed))
+        foreach(var folder in new[]{@"Epic Games",@"Program Files\Epic Games"})
+        {
+            string root=Path.Combine(d.Name,folder);
+            if(Directory.Exists(root))
+                foreach(string dir in Directory.GetDirectories(root,"UE_5.*")) Add(dir,"Epic",null);
+        }
+        using var builds=Registry.CurrentUser.OpenSubKey(@"Software\Epic Games\Unreal Engine\Builds");
+        foreach(var id in builds?.GetValueNames() ?? Array.Empty<string>())
+        {
+            if(builds.GetValue(id) is not string dir || !Path.IsPathFullyQualified(dir)) continue;
+            if(id.Contains("Aximmetry",StringComparison.OrdinalIgnoreCase)) Add(dir,"Aximmetry",id);
+            if(id.StartsWith("Pixotope_",StringComparison.OrdinalIgnoreCase)) Add(dir,"Pixotope",id);
+        }
+        return engines.OrderBy(e=>e.Family=="Epic"?0:1).ThenByDescending(e=>e.Version).ToList();
     }
 }
 
 static class Migration
 {
-    public static Version Source(string path)
+    public static Engine Source(string path,List<Engine> engines)
     {
-        var data = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(path),
+        var data=JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(path),
             new JsonSerializerOptions { AllowTrailingCommas=true, ReadCommentHandling=JsonCommentHandling.Skip });
-        if (!data.TryGetProperty("EngineAssociation", out var association) ||
-            !Version.TryParse(association.GetString(), out var version) || version.Major != 5)
-            throw new Exception("Le projet doit être associé à une version standard 5.x.");
-        return new Version(5,version.Minor);
+        string id=data.TryGetProperty("EngineAssociation",out var a)?a.GetString():"";
+        if(Version.TryParse(id,out var numeric)) id=numeric.ToString(2);
+        var source=engines.FirstOrDefault(e=>string.Equals(e.Id,id,StringComparison.OrdinalIgnoreCase))
+            ?? throw new Exception(T("Moteur non identifié ou absent","Unknown or missing engine")+" · "+id);
+        if(data.TryGetProperty("Plugins",out var plugins))
+            foreach(var p in plugins.EnumerateArray())
+                if(p.TryGetProperty("Name",out var n) && (!p.TryGetProperty("Enabled",out var active)||active.GetBoolean()))
+                    foreach(var family in new[]{"Pixotope","Aximmetry"})
+                        if(n.GetString()!.Contains(family,StringComparison.OrdinalIgnoreCase) && source.Family!=family)
+                            throw new Exception(T("Association du moteur incohérente avec ","Engine association conflicts with ")+family);
+        return source;
     }
 
-    public static string Run(string project, string output, Engine target, Action<string> log, CancellationToken stop=default)
+    public static string Run(string project, string output, Engine target, Action<string> log, CancellationToken stop=default, Action<string> onReport=null)
     {
-        var version = Source(project);
-        var source = Engine.Scan().FirstOrDefault(e => e.Version.Minor == version.Minor)
-            ?? throw new Exception($"UE {version} introuvable.");
-        if (target.Version.Minor >= version.Minor) throw new Exception("Choisis un moteur plus ancien.");
+        var source=Source(project,Engine.Scan());
+        var version=source.Version;
+        if(!source.CanTarget(target)) throw new Exception(T("Cible incompatible.","Incompatible target."));
         string folder = Path.GetDirectoryName(Path.GetFullPath(project))!;
         string content = Path.Combine(folder,"Content");
         string root = Path.Combine(Path.GetFullPath(output), $"PD_{target.Version}_{Guid.NewGuid():N}"[..18]);
         if (root.StartsWith(Path.TrimEndingDirectorySeparator(folder) + "\\", StringComparison.OrdinalIgnoreCase)
-            || Directory.Exists(root)) throw new Exception("Choisis un dossier extérieur au projet.");
-        log("Sortie · " + root);
+            || Directory.Exists(root)) throw new Exception(T("Choisis un dossier extérieur au projet.","Choose a folder outside the project."));
+        log(T("Sortie · ","Output · ") + root);
         string work = Path.Combine(root,"Transit");
         Directory.CreateDirectory(work);
         string FileIn(string name) => Path.Combine(work,name);
-        string Prepare(string sub, Version engine)
+        string Prepare(string sub, Engine engine)
         {
             string dir = Path.Combine(root,sub);
             Directory.CreateDirectory(Path.Combine(dir,"Content"));
             string path = Path.Combine(dir,sub+".uproject");
             File.WriteAllText(path, JsonSerializer.Serialize(new {
-                FileVersion=3, EngineAssociation=engine.ToString(2),
+                FileVersion=3, EngineAssociation=engine.Id,
                 Plugins=new[]{new {Name="PythonScriptPlugin",Enabled=true},
                               new {Name="EditorScriptingUtilities",Enabled=true}}
             }));
             return path;
         }
-        string temp = Prepare("Snapshot",version);
-        string result = Prepare("Recovered",target.Version);
-        log("1 / 4    Copie des packages Unreal");
+        string temp = Prepare("Snapshot",source);
+        string result = Prepare("Recovered",target);
+        log(T("1 / 4    Copie des packages Unreal","1 / 4    Copying Unreal packages"));
         var inventory = new List<string>();
         var options = new EnumerationOptions { RecurseSubdirectories=true, IgnoreInaccessible=false,
             AttributesToSkip=FileAttributes.ReparsePoint };
@@ -83,17 +111,38 @@ static class Migration
             File.Copy(file,dest);
             if (extension is ".uasset" or ".umap") inventory.Add("/Game/"+relative.Replace('\\','/'));
         }
-        if (inventory.Count == 0) throw new Exception("Aucun package dans Content.");
+        if (inventory.Count == 0) throw new Exception(T("Aucun package dans Content.","No packages in Content."));
         File.WriteAllText(FileIn("inventory.json"),JsonSerializer.Serialize(inventory.OrderBy(p=>p.EndsWith(".umap"))));
         using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("bridge.py"))
         using (var dest = File.Create(FileIn("bridge.py"))) stream!.CopyTo(dest);
-        var issues = new List<string>();
+        var issues = new Dictionary<string,List<string>>(StringComparer.OrdinalIgnoreCase);
+        var verified = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var warnings = new List<string>();
+        var reportPath=Path.Combine(root,Report);
+        void Issue(string name,string issue)
+        {
+            if(!issues.TryGetValue(name,out var list)) issues[name]=list=new();
+            list.Add(issue);
+        }
+        foreach(var dir in new[]{"Source","Plugins","Config"})
+            if(Directory.Exists(Path.Combine(folder,dir)))
+                warnings.Add(dir+" · "+T("Dossier exclu. À adapter manuellement.","Folder excluded. Port manually."));
+        if(target.Family!="Epic")
+            warnings.Add(T("Plateau expérimental. Reconfigurer caméras, tracking, entrées et sorties.",
+                           "Experimental broadcast target. Reconfigure cameras, tracking, inputs and outputs."));
+        if(target.Family=="Pixotope")
+            warnings.Add(T("LatencyCalibration désactivé pendant le traitement uniquement.",
+                           "LatencyCalibration disabled only during processing."));
+        string phase="";
         int Stage(Engine engine, string path, string stage)
         {
+            phase=stage switch { "export"=>"Export", "import"=>"Import", _=>T("Contrôle","Verification") };
             var psi = new ProcessStartInfo(engine.Exe) { UseShellExecute=false, CreateNoWindow=true };
-            foreach (var arg in new[]{path,"-run=pythonscript","-script="+FileIn("bridge.py"),
+            foreach (var arg in new[]{path,"-run=pythonscript","-DisablePipInstall","-script="+FileIn("bridge.py").Replace('\\','/'),
                 "-abslog="+FileIn(stage+".log"),"-nullrhi","-unattended","-nop4","-nosplash","-NoSound",
                 "-ExecCmds=Interchange.FeatureFlags.Import.FBX 0"}) psi.ArgumentList.Add(arg);
+            if(engine.Family=="Pixotope") psi.ArgumentList.Add("-DisablePlugins=LatencyCalibration");
+            psi.Environment["PD_LANG"] = T("fr","en");
             psi.Environment["PD_ROOT"] = work;
             psi.Environment["PD_STAGE"] = stage;
             stop.ThrowIfCancellationRequested();
@@ -107,26 +156,68 @@ static class Migration
             }
             string manifest = FileIn(stage+".json");
             if (p.ExitCode != 0 || !File.Exists(manifest))
-                throw new Exception($"Échec {stage} ({p.ExitCode}). Voir {FileIn(stage+".log")}");
-            foreach (var line in JsonSerializer.Deserialize<string[][]>(File.ReadAllText(FileIn(stage+"-issues.json")))!)
-                issues.Add(stage+" · "+string.Join(" · ",line));
+                throw new Exception($"{phase} · {T("échec","failed")} ({p.ExitCode}) · {FileIn(stage+".log")}");
+            foreach (var line in JsonSerializer.Deserialize<string[][]>(File.ReadAllText(FileIn(stage+"-issues.json")))! )
+                Issue(line[0],phase+" · "+string.Join(" · ",line.Skip(1)));
             if (File.ReadLines(FileIn(stage+".log")).Any(line=>line.Contains("No smoothing group information")))
-                issues.Add(stage+" · FBX sans groupes de lissage. Contrôler les normales et les arêtes.");
-            return JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(manifest)).GetArrayLength();
+                warnings.Add(phase+T(" · FBX sans groupes de lissage. Vérifier les normales."," · Missing FBX smoothing groups. Check normals."));
+            var rows=JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(manifest));
+            if(stage=="verify") foreach(var item in rows.EnumerateArray()) verified.Add(item.GetString()!);
+            return rows.GetArrayLength();
         }
-        log($"2 / 4    Export de {inventory.Count} packages avec UE {version}");
-        int exported = Stage(source,temp,"export");
-        log($"3 / 4    Reconstruction de {exported} packages avec UE {target.Version}");
-        int imported = exported == 0 ? 0 : Stage(target,result,"import");
-        log($"4 / 4    Réouverture de {imported} packages sur disque");
-        int verified = imported == 0 ? 0 : Stage(target,result,"verify");
-        string summary = $"{verified} / {inventory.Count} packages relus · {issues.Count} signalements";
-        File.WriteAllLines(Path.Combine(root,"Rapport.txt"),new[]{summary,
-            "Reconstruction partielle. Contrôle du chargement et des transformations des StaticMeshActors.",
-            "Matériaux, logique, plugins, réglages, code et acteurs spéciaux à reprendre.",
-            "Vérifier visuellement les scènes et consulter les journaux Unreal dans Transit.",
-            "Les signalements ne couvrent pas tous les avertissements du moteur."}.Concat(issues));
-        log(summary);
+        string failure=null;
+        try
+        {
+            log($"2 / 4    Export · {inventory.Count} packages · {source}");
+            int exported=Stage(source,temp,"export");
+            log($"3 / 4    Import · {exported} packages · {target}");
+            int imported=exported==0 ? 0 : Stage(target,result,"import");
+            log($"4 / 4    {T("Relecture","Verification")} · {imported} packages");
+            if(imported>0) Stage(target,result,"verify");
+        }
+        catch(Exception ex)
+        {
+            failure=ex is OperationCanceledException ? T("Arrêt demandé","Cancelled") : ex.Message;
+            throw;
+        }
+        finally
+        {
+            var missing=new List<string>();
+            var partial=new List<string>();
+            var unknown=new List<string>();
+            foreach(var file in inventory)
+            {
+                string name=file[..file.LastIndexOf('.')];
+                bool ok=verified.Contains(name);
+                if(!issues.TryGetValue(name,out var details))
+                {
+                    if(!ok) unknown.Add(name+" · "+T("Consulter les journaux dans Transit","See logs in Transit"));
+                    continue;
+                }
+                (ok ? partial : failure==null ? missing : unknown).Add(name+"\n    "+string.Join("\n    ",details));
+            }
+            string summary=T($"Relus {verified.Count}/{inventory.Count} · Partiels {partial.Count} · Échecs {missing.Count} · Non vérifiés {unknown.Count}",
+                             $"Reloaded {verified.Count}/{inventory.Count} · Partial {partial.Count} · Failed {missing.Count} · Unverified {unknown.Count}");
+            var lines=new List<string>{$"{source} → {target}",summary};
+            if(failure!=null) lines.Add(phase+" · "+failure);
+            void Section(string title,List<string> entries)
+            {
+                if(entries.Count==0) return;
+                lines.Add("\n"+title+" ("+entries.Count+")");
+                lines.AddRange(entries);
+            }
+            Section(T("ÉCHECS · À recréer ou réimporter","FAILED · Recreate or reimport"),missing);
+            Section(T("PARTIELS · À compléter dans l’éditeur","PARTIAL · Finish in the editor"),partial);
+            Section(T("NON VÉRIFIÉS · Contrôler avant utilisation","UNVERIFIED · Check before use"),unknown);
+            Section(T("POINTS À VÉRIFIER","REVIEW"),warnings);
+            lines.Add(T("\nRelecture sans rendu. Vérifier visuellement les scènes. Les Blueprints et réglages ne sont pas reconstruits.",
+                        "\nChecked without rendering. Inspect scenes visually. Blueprints and settings are not rebuilt."));
+            File.WriteAllLines(reportPath,lines);
+            onReport?.Invoke(reportPath);
+            log(summary);
+            foreach(var entry in missing.Concat(partial).Concat(unknown).Take(4)) log(entry.Replace("\n"," "));
+            log(reportPath);
+        }
         return root;
     }
 }
