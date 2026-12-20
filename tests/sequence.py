@@ -1,0 +1,21 @@
+import unreal as u
+lib = u.EditorAssetLibrary
+level = u.get_editor_subsystem(u.LevelEditorSubsystem)
+actors = u.get_editor_subsystem(u.EditorActorSubsystem)
+assert level.new_level("/Game/Maps/Animation")
+actor = actors.spawn_actor_from_class(u.CameraActor, u.Vector(100, 5, 50))
+actor.set_actor_label("CameraDemo")
+assert level.save_current_level()
+seq = u.AssetToolsHelpers.get_asset_tools().create_asset("Move", "/Game/Shots", u.LevelSequence, u.LevelSequenceFactoryNew())
+seq.set_display_rate(u.FrameRate(25,1))
+seq.set_playback_start(0)
+seq.set_playback_end(100)
+binding = seq.add_possessable(actor)
+track = binding.add_track(u.MovieScene3DTransformTrack)
+section = track.add_section()
+section.set_range(0,100)
+channels = section.get_all_channels() if hasattr(section, "get_all_channels") else section.get_channels()
+for t,x in [(0,100.), (50,250.), (99,550.)]:
+    channels[0].add_key(u.FrameNumber(t),x)
+assert lib.save_loaded_asset(seq,False)
+u.log("SEQ_OK " + str(binding.get_name()) + str(seq.get_tracks()))

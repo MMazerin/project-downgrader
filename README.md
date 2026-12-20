@@ -1,6 +1,6 @@
 # Project Downgrader
 
-**Windows x64 · UE 5 · English / Français · 0.4.0**
+**Windows x64 · UE 5 · English / Français · 0.5.0**
 
 Recover a scene and simple Actor Blueprints from a newer Unreal Engine project in an older editor. Project Downgrader creates a separate project, rebuilds supported content, then restarts the target editor to check what actually loads. It leaves the original files in place.
 
@@ -23,10 +23,11 @@ Recover a scene and simple Actor Blueprints from a newer Unreal Engine project i
 | Lights and cameras | Point, spot, rectangular and directional lights with selected properties. CameraActor field of view and aspect ratio. |
 | Materials | Direct scalar and RGB constants, scalar and vector parameters, basic texture samples. Mesh slots and overrides by index. Material instances transfer their parent and attempt scalar, vector and texture overrides. Check static switches, layers and nested instances manually. |
 | Texture2D and SoundWave | Experimental TGA and WAV round trips |
-| Other Blueprint classes, macro libraries, timelines, animations, sequences, landscapes and World Partition | Manual work required. Only loaded actors are considered. |
+| Level sequences | Integer-frame transform keys and defaults on existing actors matched by unique label in a single reconstructed level. Check interpolation, cuts and binding identity manually. |
+| Other Blueprint classes, macro libraries, timelines, skeletal animations, landscapes and World Partition | Manual work required. Only loaded actors are considered. |
 | Aximmetry and Pixotope | Experimental static set recovery. Cameras, tracking, video I/O, compositing, calibration, custom actors and show configuration require manual setup. |
 
-The tool scans packages under Content. Source code, shader source, INI files and plugin descriptors from Source, Config and Plugins are copied into a separate private Porting folder when present. Keep it local, as project configuration may contain credentials. These files are never built or activated automatically. It does not convert C++, plugins, project settings or external data. Geometry, shading, collisions, LODs, UVs and dependencies may differ. Even an empty map can load successfully. See [Epic’s asset versioning guide](https://dev.epicgames.com/documentation/en-us/unreal-engine/versioning-of-assets-and-packages-in-unreal-engine).
+For standard Epic builds with a matching reader, older .uasset files saved before the target minor version can be copied unchanged if their indexed content dependencies are also eligible. The target checks that they load. This cannot guarantee plugin and script compatibility. The tool scans packages under Content. Source code, shader source, INI files and plugin descriptors from Source, Config and Plugins are copied into a separate private Porting folder when present. Keep it local, as project configuration may contain credentials. These files are never built or activated automatically. It does not convert C++, plugins, project settings or external data. Geometry, shading, collisions, LODs, UVs and dependencies may differ. Even an empty map can load successfully. See [Epic’s asset versioning guide](https://dev.epicgames.com/documentation/en-us/unreal-engine/versioning-of-assets-and-packages-in-unreal-engine).
 
 ### Blueprint scope
 
@@ -67,13 +68,15 @@ L’application reconstruit les éléments pris en charge dans un nouveau projet
 3. Cliquer sur **Reconstruire une copie** puis **Voir le rapport**. Les éléments partiels sont inclus dans le nombre de packages relus. Vérifier les échecs, les éléments non vérifiés et les avertissements. Le journal de l’application indique aussi les erreurs de copie.
 4. Ouvrir `Recovered/Recovered.uproject` avec le bon éditeur, charger la carte manuellement et la comparer à l’original. Garder Transit pour les journaux et les réimports. Conserver Snapshot et Transit en local. Écarter toute copie interrompue.
 
-La version 0.4 récupère aussi certaines lumières, les caméras standard, les entrées simples des matériaux et le parent des instances. Les valeurs scalaires, vectorielles et textures des instances sont transférées si les paramètres existent sur la cible. Les commutateurs statiques, les matériaux complexes, les animations, les séquences, le code et les plugins restent à reprendre.
+La version 0.5 récupère aussi certaines lumières, les caméras standard, les entrées simples des matériaux et le parent des instances. Les valeurs scalaires, vectorielles et textures des instances sont transférées si les paramètres existent sur la cible. Les commutateurs statiques, les matériaux complexes, les animations, les séquences, le code et les plugins restent à reprendre.
 
 Les Blueprints directement dérivés de Actor sont expérimentaux. Le logiciel tente de transférer les pages d’événements, les macros locales, le script de construction, les fonctions simples, les variables élémentaires et les composants de scène ou de mesh statique. Les deux éditeurs Epic doivent disposer du module intégré correspondant exactement à leur build. Les bibliothèques de macros, timelines, références complexes et propriétés propres aux acteurs placés peuvent se perdre. Vérifier la logique en jeu. Utiliser uniquement des sources de confiance car les scripts de construction peuvent s’exécuter. Une carte vide peut être relue avec succès.
 
 Pour Aximmetry et Pixotope, sélectionner le projet Unreal associé à une version enregistrée sous Windows. Les projets de plateau restent dans leur famille de moteurs. Seuls les décors statiques sont visés. Caméras, tracking, flux vidéo, calibration et compositing doivent être reconfigurés. LatencyCalibration est ignoré uniquement pendant les commandes Pixotope.
 
 Avec Pixotope 26.2.1, le moteur a installé des dépendances Python sous Intermediate malgré la demande de désactivation. Prévoir du temps, de l’espace disque et un éventuel accès aux dépôts de paquets.
+
+Pour les séquences, seules les transformations à images entières des acteurs identifiés par un libellé unique sont visées. Vérifier les liaisons et les courbes. Les assets antérieurs à la cible peuvent être conservés à l’identique si leurs dépendances de contenu le permettent.
 
 Le dossier privé Porting conserve les sources C++, les shaders sources, les fichiers INI et les descripteurs de plugins disponibles. Ils ne sont ni compilés ni activés automatiquement. Garder ces fichiers de configuration en local.
 

@@ -129,6 +129,7 @@ static class Migration
             File.WriteAllText(path, JsonSerializer.Serialize(new {
                 FileVersion=3, EngineAssociation=engine.Id,
                 Plugins=new[]{new {Name="PythonScriptPlugin",Enabled=true},
+                              new {Name="SequencerScripting",Enabled=true},
                               new {Name="EditorScriptingUtilities",Enabled=true}}
             }));
             return path;
@@ -212,6 +213,8 @@ static class Migration
             psi.Environment["PD_LANG"] = T("fr","en");
             psi.Environment["PD_ROOT"] = work;
             psi.Environment["PD_STAGE"] = stage;
+            if(source.Family=="Epic" && target.Family=="Epic")
+                psi.Environment["PD_MINOR"]=target.Version.Minor.ToString();
             stop.ThrowIfCancellationRequested();
             using var p = Process.Start(psi)!;
             while (!p.WaitForExit(500))
@@ -239,6 +242,26 @@ static class Migration
         {
             log($"2 / 4    Export · {inventory.Count} packages · {source}");
             int exported=Stage(source,temp,"export");
+            if(exported>0)
+            {
+                var rows=JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(FileIn("export.json")));
+                var direct=rows.EnumerateArray().Where(x=>x.GetProperty("kind").GetString()=="Original")
+                    .Select(x=>x.GetProperty("path").GetString()).ToHashSet();
+                foreach(string file in inventory.Where(p=>direct.Contains(p[..p.LastIndexOf('.')])))
+                {
+                    string relative=file.Substring(6);
+                    foreach(var suffix in new[]{Path.GetExtension(file),".ubulk",".uexp",".uptnl",".upayload"})
+                    {
+                        string rel=Path.ChangeExtension(relative,suffix);
+                        string src=Path.Combine(content,rel);
+                        if(!File.Exists(src)) continue;
+                        string dest=Path.Combine(root,"Recovered","Content",rel);
+                        Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                        File.Copy(src,dest);
+                    }
+                }
+                if(direct.Count>0) log(T("Fichiers natifs conservés · ","Original packages retained · ")+direct.Count);
+            }
             log($"3 / 4    Import · {exported} packages · {target}");
             int imported=exported==0 ? 0 : Stage(target,result,"import");
             log($"4 / 4    {T("Relecture","Verification")} · {imported} packages");

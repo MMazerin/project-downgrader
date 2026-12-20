@@ -229,6 +229,89 @@ def rebuild_blueprint(row):
     check(assets.save_loaded_asset(bp, False), label)
 
 
+def channels(section):
+    return section.get_all_channels() if hasattr(section, "get_all_channels") else section.get_channels()
+
+
+def sequence_data(seq):
+    rate = seq.get_display_rate()
+    bindings = []
+    for binding in seq.get_bindings():
+        sections = []
+        for track in binding.get_tracks():
+            if not isinstance(track, u.MovieScene3DTransformTrack):
+                continue
+            for section in track.get_sections():
+                values = []
+                for channel in channels(section):
+                    keys = [[k.get_time().frame_number.value, k.get_value()] for k in channel.get_keys()]
+                    values.append(dict(default=channel.get_default() if channel.has_default() else None, keys=keys))
+                sections.append(dict(start=section.get_start_frame(), end=section.get_end_frame(), values=values))
+        if sections:
+            bindings.append(dict(label=str(binding.get_name()), sections=sections))
+    return dict(rate=[rate.numerator, rate.denominator], start=seq.get_playback_start(),
+                end=seq.get_playback_end(), bindings=bindings)
+
+
+def restore_sequence(row):
+    name = row["path"]
+    data = row["animation"]
+    labels = [b["label"] for b in data["bindings"]]
+    matches = [r for r in rows if r["kind"] == "World" and all(
+        sum(a["label"] == label for a in r["actors"]) == 1 for label in labels)]
+    check(len(matches) == 1 and len(labels) == len(set(labels)),
+          msg("Carte ou acteurs ambigus", "Missing or ambiguous map or actors"))
+    check(levels.load_level(matches[0]["path"]), name)
+    scene = {a.get_actor_label(): a for a in actors.get_all_level_actors()}
+    folder, label = name.rsplit("/", 1)
+    seq = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
+        label, folder, u.LevelSequence, u.LevelSequenceFactoryNew()), name)
+    seq.set_display_rate(u.FrameRate(*data["rate"]))
+    seq.set_playback_start(data["start"])
+    seq.set_playback_end(data["end"])
+    for item in data["bindings"]:
+        binding = seq.add_possessable(scene[item["label"]])
+        track = binding.add_track(u.MovieScene3DTransformTrack)
+        for source in item["sections"]:
+            section = track.add_section()
+            section.set_range(source["start"], source["end"])
+            for channel, values in zip(channels(section), source["values"]):
+                if values["default"] is not None:
+                    channel.set_default(values["default"])
+                elif channel.has_default():
+                    channel.remove_default()
+                for frame, value in values["keys"]:
+                    channel.add_key(u.FrameNumber(frame), value)
+    check(assets.save_loaded_asset(seq, False), name)
+
+
+def compatible_packages(files):
+    if "PD_MINOR" not in os.environ or not hasattr(u, "PDGraphLibrary"):
+        return set()
+    limit = int(os.environ["PD_MINOR"])
+    reg = u.AssetRegistryHelpers.get_asset_registry()
+    reg.search_all_assets(True)
+    opts = u.AssetRegistryDependencyOptions()
+    for field in ("include_soft_package_references", "include_hard_package_references"):
+        opts.set_editor_property(field, True)
+    candidates = {}
+    for path in files:
+        if not path.endswith(".uasset"):
+            continue
+        filename = os.path.join(u.Paths.project_content_dir(), path[6:])
+        if 0 <= u.PDGraphLibrary.saved_minor(filename) < limit:
+            package = path[:-7]
+            deps = reg.get_dependencies(package, opts)
+            if deps is not None:
+                candidates[package] = {str(d) for d in deps if not str(d).startswith(("/Engine/", "/Script/"))}
+    while True:
+        rejected = [p for p, deps in candidates.items() if not deps.issubset(candidates)]
+        if not rejected:
+            return set(candidates)
+        for p in rejected:
+            del candidates[p]
+
+
 def export(path, index):
     if path.endswith(".umap"):
         name = path[:-5]
@@ -245,8 +328,16 @@ def export(path, index):
                 report.append([name, a.get_actor_label(), kind + msg(" ignoré", " skipped")])
         return dict(path=name, kind="World", actors=items)
     name = path[:-7]
+    if name in originals:
+        return dict(path=name, kind="Original")
     obj = check(assets.load_asset(name), name)
     kind = obj.get_class().get_name()
+    if kind == "LevelSequence":
+        data = sequence_data(obj)
+        check(data["bindings"], msg("Aucune transformation liée", "No bound transforms"))
+        report.append([name, msg("Transformations uniquement. Vérifier les courbes et les coupes.",
+                                 "Transforms only. Check curves and cuts.")])
+        return dict(path=name, kind=kind, animation=data)
     if kind == "Blueprint":
         return blueprint_data(obj, name)
     if kind == "MaterialInstanceConstant":
@@ -278,7 +369,11 @@ def export(path, index):
 
 def rebuild(row):
     name = row["path"]
-    if row["kind"] == "Blueprint":
+    if row["kind"] == "Original":
+        check(assets.load_asset(name), name)
+    elif row["kind"] == "LevelSequence":
+        restore_sequence(row)
+    elif row["kind"] == "Blueprint":
         rebuild_blueprint(row)
     elif row["kind"] == "MaterialInstanceConstant":
         parent = check(assets.load_asset(row["parent"]), row["parent"])
@@ -354,6 +449,10 @@ def verify(row):
               msg("Acteurs, références ou transformations différents", "Actors, references or transforms differ"))
     else:
         obj = check(assets.load_asset(name), name)
+        if row["kind"] == "Original":
+            return name
+        if row["kind"] == "LevelSequence":
+            check(sequence_data(obj) == row["animation"], msg("Clés différentes", "Key mismatch"))
         check(obj.get_class().get_name() == row["kind"], msg("Classe différente", "Class mismatch"))
         if row["kind"] == "Blueprint":
             check_blueprint(obj, row)
@@ -370,9 +469,10 @@ def verify(row):
 result = []
 if stage == "export":
     rows = read("inventory.json")
+    originals = compatible_packages(rows)
 else:
     rows = read("export.json" if stage == "import" else "import.json")
-    rows.sort(key=lambda row: {"Texture2D": 0, "Material": 1, "MaterialInstanceConstant": 2, "StaticMesh": 3, "Blueprint": 4, "World": 5}.get(row["kind"], 1))
+    rows.sort(key=lambda row: {"Original": -1, "Texture2D": 0, "Material": 1, "MaterialInstanceConstant": 2, "StaticMesh": 3, "Blueprint": 4, "World": 5, "LevelSequence": 6}.get(row["kind"], 1))
 for i, item in enumerate(rows):
     try:
         if stage == "export":

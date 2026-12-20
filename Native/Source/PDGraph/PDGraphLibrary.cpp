@@ -12,8 +12,20 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Modules/ModuleManager.h"
+#include "UObject/PackageFileSummary.h"
+#include "HAL/FileManager.h"
 
 IMPLEMENT_MODULE(FDefaultModuleImpl, PDGraph)
+
+int32 UPDGraphLibrary::SavedMinor(const FString& Filename)
+{
+    TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*Filename));
+    if (!Reader) return -1;
+    FPackageFileSummary Summary;
+    *Reader << Summary;
+    const FEngineVersion& V = Summary.SavedByEngineVersion;
+    return !Reader->IsError() && V.GetMajor()==5 && V.GetChangelist()!=0 ? V.GetMinor() : -1;
+}
 
 static UEdGraph* GetTransferGraph(UBlueprint* BP, bool Construction)
 {
