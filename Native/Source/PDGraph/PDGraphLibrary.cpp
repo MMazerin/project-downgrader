@@ -98,11 +98,6 @@ TArray<FString> UPDGraphLibrary::DescribeActor(UBlueprint* Blueprint)
                         Mesh && Mesh->GetStaticMesh() ? Mesh->GetStaticMesh()->GetPathName() : FString()});
         }
     }
-    for (UEdGraph* G : Blueprint->MacroGraphs)
-        if (G) Out.Append({TEXT("skip"), G->GetName(), TEXT("Macro"), TEXT(""), TEXT(""), TEXT("")});
-    for (UEdGraph* G : Blueprint->UbergraphPages)
-        if (G && G != GetTransferGraph(Blueprint, false))
-            Out.Append({TEXT("skip"), G->GetName(), TEXT("EventGraph"), TEXT(""), TEXT(""), TEXT("")});
     return Out;
 }
 
@@ -110,15 +105,19 @@ TArray<FString> UPDGraphLibrary::ReadFunctions(UBlueprint* Blueprint)
 {
     TArray<FString> Result;
     if (!Blueprint) return Result;
-    for (UEdGraph* G : Blueprint->FunctionGraphs)
+    auto AppendGraph = [&Result](UEdGraph* G, const FString& Prefix)
     {
-        if (!G || G->GetName() == TEXT("UserConstructionScript")) continue;
+        if (!G || G->GetName() == TEXT("UserConstructionScript")) return;
         FString Text;
         TSet<UObject*> Nodes;
         for (UEdGraphNode* Node : G->Nodes) if (Node) Nodes.Add(Node);
         if (Nodes.Num()) FEdGraphUtilities::ExportNodesToText(Nodes, Text);
-        Result.Append({G->GetName(), G->GraphGuid.ToString(), Text});
-    }
+        Result.Append({Prefix + G->GetName(), G->GraphGuid.ToString(), Text});
+    };
+    for (UEdGraph* G : Blueprint->MacroGraphs) AppendGraph(G, TEXT("Macro:"));
+    for (UEdGraph* G : Blueprint->FunctionGraphs) AppendGraph(G, TEXT(""));
+    for (UEdGraph* G : Blueprint->UbergraphPages)
+        if (G != GetTransferGraph(Blueprint, false)) AppendGraph(G, TEXT("Event:"));
     return Result;
 }
 
@@ -127,15 +126,20 @@ bool UPDGraphLibrary::WriteFunctions(UBlueprint* Blueprint, const TArray<FString
     if (!Blueprint || Functions.Num()%3 != 0) return false;
     for (int32 I=0; I<Functions.Num(); I+=3)
     {
-        FName Name(*Functions[I]);
-        if (Name.IsNone() || FindObject<UObject>(Blueprint, *Functions[I])) return false;
+        FString Label = Functions[I];
+        const bool Macro = Label.RemoveFromStart(TEXT("Macro:"));
+        const bool Event = !Macro && Label.RemoveFromStart(TEXT("Event:"));
+        FName Name(*Label);
+        if (Name.IsNone() || FindObject<UObject>(Blueprint, *Label)) return false;
         UEdGraph* G = FBlueprintEditorUtils::CreateNewGraph(Blueprint, Name,
             UEdGraph::StaticClass(), UEdGraphSchema_K2::StaticClass());
         if (!G || !FGuid::Parse(Functions[I+1], G->GraphGuid)) return false;
+        if (Macro) Blueprint->MacroGraphs.Add(G);
+        else if (Event) Blueprint->UbergraphPages.Add(G);
+        else Blueprint->FunctionGraphs.Add(G);
         TSet<UEdGraphNode*> Imported;
         FEdGraphUtilities::ImportNodesFromText(G, Functions[I+2], Imported);
-        if (!Imported.Num()) return false;
-        Blueprint->FunctionGraphs.Add(G);
+        if (!Imported.Num() && !(Event && Functions[I+2].IsEmpty())) return false;
     }
     return true;
 }

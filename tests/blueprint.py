@@ -31,7 +31,21 @@ function = graph.replace("K2Node_CustomEvent", "K2Node_FunctionEntry").replace(
     'CustomFunctionName="HideTest"', 'FunctionReference=(MemberName="ShowTest")\n   ExtraFlags=201457664')
 function = function.replace('DefaultValue="true"', 'DefaultValue="false"').replace("10000000", "20000000")
 assert pd.write_functions(bp, ["ShowTest", "88888888111111112222222233333333", function])
+macro = """Begin Object Class=/Script/BlueprintGraph.K2Node_Tunnel Name="K2Node_Tunnel_0"
+   bCanHaveOutputs=True
+   NodeGuid=55555555222222223333333344444444
+End Object
+Begin Object Class=/Script/BlueprintGraph.K2Node_Tunnel Name="K2Node_Tunnel_1"
+   bCanHaveInputs=True
+   NodePosX=400
+   NodeGuid=55555555222222223333333344444445
+End Object
+"""
+extra = graph.replace("HideTest", "HideAgain").replace("10000000", "30000000")
+assert pd.write_functions(bp, ["Macro:MyMacro", "44444444111111112222222233333333", macro,
+                               "Event:OtherEvents", "55555555111111112222222233333333", extra])
 assert pd.compile_checked(bp)
+assert "HideAgain" in "".join(pd.read_functions(bp))
 assert lib.save_loaded_asset(bp, False)
 level = u.get_editor_subsystem(u.LevelEditorSubsystem)
 assert level.new_level("/Game/Maps/Test")

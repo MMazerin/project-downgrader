@@ -46,6 +46,22 @@ def material_inputs(mat):
     return check(result, msg("Aucune entrée simple du matériau", "No supported direct material inputs"))
 
 
+def parameters(instance):
+    values = {}
+    for kind in ("scalar", "vector", "texture"):
+        entries = instance.get_editor_property(kind + "_parameter_values")
+        for entry in entries:
+            info = entry.get_editor_property("parameter_info")
+            name = str(info.get_editor_property("name"))
+            value = entry.get_editor_property("parameter_value")
+            if kind == "vector":
+                value = [value.r, value.g, value.b, value.a]
+            elif kind == "texture":
+                value = value.get_path_name().split(".")[0] if value else None
+            values.setdefault(kind, {})[name] = value
+    return values
+
+
 def slots(mesh):
     return [slot.material_interface.get_path_name().split(".")[0] if slot.material_interface else None
             for slot in mesh.get_editor_property("static_materials")]
@@ -235,9 +251,10 @@ def export(path, index):
         return blueprint_data(obj, name)
     if kind == "MaterialInstanceConstant":
         parent = check(obj.get_editor_property("parent"), name)
-        report.append([name, msg("Parent repris. Contrôler les paramètres de l’instance",
-                                 "Parent restored. Review instance overrides")])
-        return dict(path=name, kind=kind, parent=parent.get_path_name().split(".")[0])
+        values = parameters(obj)
+        report.append([name, msg("Paramètres transférés · ", "Parameters transferred · ") +
+                       str(sum(map(len, values.values()))), msg("Vérifier les commutateurs statiques", "Check static switches")])
+        return dict(path=name, kind=kind, parent=parent.get_path_name().split(".")[0], values=values)
     if kind == "Material":
         inputs = material_inputs(obj)
         report.append([name, msg("Entrées directes reprises · ", "Direct inputs transferred · ") + ", ".join(inputs) + msg(" · vérifier les autres canaux", " · check other channels")])
@@ -269,6 +286,17 @@ def rebuild(row):
         instance = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
             label, folder, u.MaterialInstanceConstant, u.MaterialInstanceConstantFactoryNew()), name)
         u.MaterialEditingLibrary.set_material_instance_parent(instance, parent)
+        for kind, entries in row["values"].items():
+            setter = getattr(u.MaterialEditingLibrary, "set_material_instance_" + kind + "_parameter_value")
+            for key, value in entries.items():
+                if kind == "vector":
+                    value = u.LinearColor(*value)
+                elif kind == "texture":
+                    value = assets.load_asset(value) if value else None
+                if value is not None:
+                    setter(instance, key, value)
+                if value is None or parameters(instance).get(kind, {}).get(key) != entries[key]:
+                    report.append([name, key, msg("Paramètre refusé", "Parameter rejected")])
         check(assets.save_loaded_asset(instance, False), name)
     elif row["kind"] == "Material":
         paint(row)
@@ -331,6 +359,7 @@ def verify(row):
             check_blueprint(obj, row)
         if row["kind"] == "MaterialInstanceConstant":
             check(obj.get_editor_property("parent").get_path_name().split(".")[0] == row["parent"], name)
+            check(parameters(obj) == row["values"], msg("Paramètres différents", "Parameter mismatch"))
         if row["kind"] == "Material":
             check(material_inputs(obj) == row["inputs"], msg("Entrées différentes", "Material inputs differ"))
         if row["kind"] == "StaticMesh" and slots(obj) != row["slots"]:

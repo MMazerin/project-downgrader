@@ -37,7 +37,7 @@ class Dashboard : Form
 
     public Dashboard()
     {
-        Text="Project Downgrader   /   0.3.0 Alpha";
+        Text="Project Downgrader   /   0.4.0";
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font=new Font("Segoe UI",10);
         BackColor=Color.FromArgb(22,28,37);
@@ -64,7 +64,7 @@ class Dashboard : Form
             Place(b,x,y,w,36,fr,en);
         }
         Place(new Label {Text="Project Downgrader",Font=new Font("Segoe UI",21,FontStyle.Bold)},27,16,365,48);
-        Place(new Label {Text="UE 5   /   0.3 ALPHA",ForeColor=mint},398,32,175,27);
+        Place(new Label {Text="UE 5   /   0.4.0",ForeColor=mint},398,32,175,27);
         Place(language,614,27,150,30);
         language.Items.AddRange(new[]{"Français","English"});
         Place(new Label(),30,81,690,25,"Projet source   ·   Ferme le projet avant la copie","Source project   ·   Close the project before copying");
@@ -89,9 +89,9 @@ class Dashboard : Form
             Place(new Label{ForeColor=color},30,y,160,29,fr,en);
             Place(new Label(),195,y,569,29,detail,translation);
         }
-        Row(296,mint,"Reconstruction","Rebuilt","Décors, lumières, caméras et matériaux simples","Sets, lights, cameras and simple materials");
-        Row(329,amber,"Expérimental","Experimental","Blueprints Actor, instances de matériaux, textures, sons et plateaux","Actor Blueprints, material instances, textures, sound and virtual sets");
-        Row(362,Color.LightSteelBlue,"À reprendre","Manual work","Macros, animations, séquences, code, plugins et réglages avancés","Macros, animations, sequences, code, plugins and advanced settings");
+        Row(296,mint,"Copie","Copy","Les fichiers source restent intacts.","Source files remain unchanged.");
+        Row(329,amber,"Conversion","Conversion","Le moteur cible reconstruit les éléments compatibles.","The target editor rebuilds supported content.");
+        Row(362,Color.LightSteelBlue,"Vérification","Verification","Le rapport détaille les résultats et les pertes par fichier.","The report lists results and losses for each file.");
         ButtonAt(start,30,407,216,"Reconstruire une copie","Rebuild a copy",async (_,_)=>await Launch());
         start.BackColor=mint;
         start.ForeColor=BackColor;

@@ -168,9 +168,32 @@ static class Migration
             if(!issues.TryGetValue(name,out var list)) issues[name]=list=new();
             list.Add(issue);
         }
+        // Keep code outside Recovered so a project cannot activate incompatible modules.
         foreach(var dir in new[]{"Source","Plugins","Config"})
-            if(Directory.Exists(Path.Combine(folder,dir)))
-                warnings.Add(dir+" · "+T("Dossier exclu. À adapter manuellement.","Folder excluded. Port manually."));
+        {
+            string origin=Path.Combine(folder,dir);
+            if(!Directory.Exists(origin)) continue;
+            if(File.GetAttributes(origin).HasFlag(FileAttributes.ReparsePoint))
+            {
+                warnings.Add(dir+" · "+T("Lien ignoré","Link skipped"));
+                continue;
+            }
+            int count=0;
+            foreach(var file in Directory.EnumerateFiles(origin,"*",options))
+            {
+                stop.ThrowIfCancellationRequested();
+                var relative=Path.GetRelativePath(folder,file);
+                if(relative.Split(Path.DirectorySeparatorChar).Any(p=>p is "Intermediate" or "Binaries" or "Saved" or ".git")) continue;
+                string ext=Path.GetExtension(file).ToLowerInvariant();
+                if(ext is not (".cpp" or ".c" or ".h" or ".hpp" or ".inl" or ".cs" or ".ini" or ".uplugin" or ".usf" or ".ush")) continue;
+                string dest=Path.Combine(root,"Porting",relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                File.Copy(file,dest);
+                count++;
+            }
+            warnings.Add(dir+" · "+count+T(" fichiers conservés dans Porting. Non activés. Autres formats exclus.",
+                                            " files preserved in Porting. Not enabled. Other formats excluded."));
+        }
         if(target.Family!="Epic")
             warnings.Add(T("Plateau expérimental. Reconfigurer caméras, tracking, entrées et sorties.",
                            "Experimental broadcast target. Reconfigure cameras, tracking, inputs and outputs."));
@@ -265,6 +288,8 @@ static class Migration
             Section(T("ÉCHECS · À recréer ou réimporter","FAILED · Recreate or reimport"),missing);
             Section(T("PARTIELS · À compléter dans l’éditeur","PARTIAL · Finish in the editor"),partial);
             Section(T("NON VÉRIFIÉS · Contrôler avant utilisation","UNVERIFIED · Check before use"),unknown);
+            Section(T("RELUS SANS SIGNALEMENT","RELOADED WITHOUT REPORTED ISSUES"),
+                verified.Where(name=>!issues.ContainsKey(name)).OrderBy(name=>name).ToList());
             Section(T("POINTS À VÉRIFIER","REVIEW"),warnings);
             lines.Add(T("\nRelecture sans rendu. Tester les Blueprints en jeu, les scènes et les réglages.",
                         "\nChecked without rendering. Test Blueprint behavior in play mode, scenes and settings."));
