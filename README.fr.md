@@ -1,0 +1,81 @@
+# Project Downgrader
+
+[English](README.md) · **Français** · Windows x64 · Unreal Engine 5 · 0.8.0
+
+Project Downgrader reconstruit une scène et certains Blueprints Actor dans une version antérieure d’Unreal Engine. L’application crée un projet distinct, relance l’éditeur cible et vérifie les fichiers relus sur disque. Elle laisse les originaux en place.
+
+Le [téléchargement Windows 0.2](https://github.com/MMazerin/project-downgrader/releases/tag/v0.2.0-alpha.1) est une ancienne préversion. Les fonctions décrites ici concernent les sources 0.8.
+
+## Démarrage
+
+1. Installer .NET Desktop Runtime 8 x64 et les deux éditeurs avec PythonScriptPlugin et EditorScriptingUtilities. Travailler hors antenne sur un projet fiable, sauvegardé et fermé.
+2. Ouvrir `Downgrader.exe` et choisir la langue en haut à droite. Ce choix est mémorisé sur le poste. Les fenêtres système et les diagnostics du moteur peuvent conserver leur langue.
+3. Choisir le fichier .uproject, la cible plus ancienne et un dossier local hors de l’arborescence source. Prévoir plusieurs fois la taille de Content en espace libre. Éviter chemins longs, liens et jonctions.
+4. Cliquer sur **Reconstruire une copie**. Trois processus s’enchaînent. **Voir le rapport** ouvre le bilan détaillé. Écarter les copies interrompues.
+5. Ouvrir `Recovered/Recovered.uproject` avec le bon éditeur, charger manuellement la carte et la comparer à l’original.
+
+## Éléments récupérés
+
+| Contenu | Portée et limites |
+| --- | --- |
+| Maillages statiques et niveaux simples | Géométrie FBX, libellés, références de maillage et transformations mondiales des StaticMeshActor chargés |
+| Blueprints directement dérivés d’Actor | Pages d’événements, macros locales, script de construction, fonctions simples, variables élémentaires, composants de scène et de maillage statique. Modules natifs compatibles aux deux extrémités. |
+| UE 5.1 sans module source | Reconstruction des interfaces Blueprint compatibles et contrôle des signatures. Assemblage visuel des composants éligibles des enfants directs d’Actor. La logique événementielle, les variables et les surcharges d’instance sont exclues. Les exports texte de Transit servent à l’inspection. |
+| Types utilisateur et tables | Le module 5.1 récupère les valeurs d’énumérations via la table d’affichage, les champs des structures et les tables fondées sur ces structures. Vérifier indices, valeurs par défaut, références indirectes et cellules. Seuls les noms des lignes sont comparés. |
+| Lumières et caméras | Certaines propriétés des points, spots, rectangulaires et directionnelles. Champ de vision et rapport d’image des CameraActor. |
+| Matériaux | Avec le module Epic 5.1, reconstruction des expressions et fonctions depuis le texte Unreal, dépendances en premier, comparaison des types de nœuds et connexions après relecture. Autres cibles limitées aux entrées directes compatibles. Emplacements et surcharges transférés par indice. |
+| Instances de matériaux | Parents avant enfants, tentative sur scalaires, vecteurs, textures et commutateurs statiques globaux sous 5.1. Couches exclues. Si le parent FBX Phong historique manque, le remplacement par Interchange Phong est signalé. |
+| Texture2D et SoundWave | Transferts expérimentaux TGA et WAV |
+| Séquences | Clés de transformation aux images entières et valeurs par défaut sur les acteurs à libellé unique d’un même niveau. Vérifier interpolation, coupes et liaisons. |
+| Autres Blueprints, bibliothèques de macros, timelines, animations squelettiques, paysages, World Partition | Reprise manuelle. Seuls les acteurs chargés sont examinés. |
+| Aximmetry et Pixotope | Décors statiques expérimentaux. Reprendre caméras, tracking, vidéo, compositing, calibration, acteurs spécifiques et configuration de l’émission. |
+
+Pour les distributions Epic avec lecteur compatible, les .uasset antérieurs à la version mineure cible peuvent être conservés à l’identique si leurs dépendances de contenu indexées sont éligibles. La vérification du chargement ne garantit pas la compatibilité des scripts ou plugins. L’analyse porte sur Content. Le dossier privé Porting recueille, le cas échéant, les sources C++, shaders, fichiers INI et descripteurs provenant de Source, Config et Plugins. Ces fichiers peuvent contenir des identifiants. Les garder en local. Ils ne sont ni compilés ni activés automatiquement.
+
+Il faut porter séparément code, plugins, réglages et données externes. Géométrie, rendu, collisions, LOD, UV et dépendances peuvent varier. Même une carte vide peut être relue avec succès. Voir le [guide Epic de gestion des versions](https://dev.epicgames.com/documentation/en-us/unreal-engine/versioning-of-assets-and-packages-in-unreal-engine).
+
+### Blueprints
+
+Le chargement d’une carte ou la création d’un acteur peut exécuter son script de construction. Utiliser uniquement des projets fiables. Le module exploite le texte du graphe, reconstruit les champs compatibles, compile et vérifie la classe après rechargement. Contrôler systématiquement câblage et comportement en jeu.
+
+Les modules ont été compilés pour Epic UE 5.9.0, 5.8.4 et 5.1.1. Le BuildId doit correspondre. Les éditions de plateau ne les chargent pas. Vérifier les références complexes, les surcharges de scène, l’héritage, les classes C++, la réplication, les widgets et les Blueprints de niveau ou d’animation. Consulter Transit/export.json pour les graphes disponibles. Le module cible est archivé dans Transit après vérification.
+
+## Lire le rapport
+
+Les échecs concernent l’export, l’import ou le contrôle. Les éléments partiels sont inclus dans le total relu. Les éléments non vérifiés n’ont pas terminé le contrôle. Consulter chemins de packages, étapes, motifs disponibles et avertissements généraux. Le rapport ne détecte pas toutes les différences.
+
+Conserver en privé Transit pour les fichiers intermédiaires, manifestes, chemins de réimport et journaux, et Snapshot pour la copie de travail. Le journal de l’application indique aussi les incidents survenus avant le démarrage des éditeurs.
+
+## Détection et vérification des moteurs
+
+Les installations Epic sont recherchées dans Epic Games/UE_5.x ou Program Files/Epic Games/UE_5.x sur les disques fixes. Les éditeurs de plateau doivent être enregistrés dans la clé Unreal Engine Builds de l’utilisateur Windows. EngineAssociation doit correspondre à une installation. Les versions de plateau restent dans leur famille. La version mineure cible doit être antérieure. Les fichiers d’émission Pixotope et les compositions Aximmetry restent hors périmètre.
+
+Les commandes Pixotope ignorent LatencyCalibration dans le processus de conversion. Malgré -DisablePipInstall, Pixotope 26.2.1 a installé des dépendances Python sous Intermediate. Prévoir temps, espace et accès éventuel aux dépôts. Voir les [spécificités du moteur Pixotope](https://help.pixotope.com/phc/26.2/pixotope-engine-vs-unreal-engine).
+
+| Source | Cible | Relecture sur disque |
+| --- | --- | --- |
+| UE 5.9.0 | 5.8.4 et 5.1.1 | Niveau simple, maillage et matériau RVB constant |
+| Aximmetry 2026.3.1 | 2026.2.0 | Même essai |
+| Pixotope 26.2.1 | 25.2.4 | Même essai |
+
+Tests sans rendu sur contenu synthétique. Les autres couples, les migrations Epic vers plateau et la production en direct restent à valider. Les contrôles de graphe ne comparent ni les pixels, ni toutes les sorties, propriétés et compilations de shaders. En 5.1 les paramètres dynamiques dans les fonctions sont ignorés et signalés. Les textes Transit peuvent contenir des données privées.
+
+## Développement
+
+Prévoir un SDK .NET compatible, les éditeurs et les outils Visual Studio C++. Compiler les modules natifs avant l’application qui incorpore DLL et manifestes. En leur absence, les graphes Blueprint sont exclus. Adapter les chemins et les outils au poste. Le script 5.1 utilise MSVC 14.38. Le test contrôle les empreintes des sources, les deux langues, une instance de matériau, un événement et une fonction après retrait du module.
+
+```powershell
+foreach ($version in '5.9','5.8','5.1') { ./Native/build.ps1 -Version $version }
+dotnet publish -c Release -o dist -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None
+./tests/smoke.ps1
+```
+
+En ligne de commande, indiquer l’EngineAssociation cible et éventuellement en ou fr. Une sortie zéro indique que le traitement est terminé. Consulter le rapport pour les pertes.
+
+```powershell
+dotnet bin/Release/net8.0-windows/Downgrader.dll "D:\Project\Project.uproject" 5.8 "D:\Recovery" fr
+```
+
+### Audit hors ligne des plugins
+
+`Downgrader.exe --audit Project.uproject rapport-neuf.txt fr` recherche les références ASCII aux modules des plugins locaux dans les 512 premiers Kio des cartes et assets de Content. L’éditeur ne démarre pas. Une liste vide ne prouve pas la compatibilité.

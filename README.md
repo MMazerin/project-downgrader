@@ -1,10 +1,12 @@
 # Project Downgrader
 
+**English** · [Français — guide complet](README.fr.md)
+
 **Windows x64 · UE 5 · English / Français · 0.8.0**
 
 Recover a scene and simple Actor Blueprints from a newer Unreal Engine project in an older editor. Project Downgrader creates a separate project, rebuilds supported content, then restarts the target editor to check what actually loads. It leaves the original files in place.
 
-[Previous Windows preview (0.2)](https://github.com/MMazerin/project-downgrader/releases/tag/v0.2.0-alpha.1) · [Guide en français](#français) · [Build and test](#development)
+[Previous Windows preview (0.2)](https://github.com/MMazerin/project-downgrader/releases/tag/v0.2.0-alpha.1) · [Guide en français](README.fr.md) · [Build and test](#development)
 
 ## Quick start
 
@@ -25,7 +27,6 @@ Recover a scene and simple Actor Blueprints from a newer Unreal Engine project i
 | Lights and cameras | Point, spot, rectangular and directional lights with selected properties. CameraActor field of view and aspect ratio. |
 | Materials | With the matching Epic UE 5.1 helper, rebuilds material and function expressions from Unreal text exports, restores dependencies before consumers and compares node types and connections after reload. Other targets use supported direct inputs. Mesh slots and overrides are transferred by index. |
 | Material instances | Restores parents before children and attempts scalar, vector and texture overrides. The 5.1 helper also attempts global static switches. Layer stacks are excluded. When the legacy FBX Phong parent is missing, the tool uses the available Interchange Phong parent and reports the substitution. |
-
 | Texture2D and SoundWave | Experimental TGA and WAV round trips |
 | Level sequences | Integer-frame transform keys and defaults on existing actors matched by unique label in a single reconstructed level. Check interpolation, cuts and binding identity manually. |
 | Other Blueprint classes, macro libraries, timelines, skeletal animations, landscapes and World Partition | Manual work required. Only loaded actors are considered. |
