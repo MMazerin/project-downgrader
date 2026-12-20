@@ -1,0 +1,25 @@
+#pragma once
+#include "CoreMinimal.h"
+#include "Kismet/BlueprintFunctionLibrary.h"
+#include "PDGraphLibrary.generated.h"
+
+UCLASS()
+class PDGRAPH_API UPDGraphLibrary : public UBlueprintFunctionLibrary
+{
+    GENERATED_BODY()
+public:
+    UFUNCTION(BlueprintCallable, Category="Downgrader")
+    static FString ReadGraph(UBlueprint* Blueprint, bool Construction);
+    UFUNCTION(BlueprintCallable, Category="Downgrader")
+    static int32 WriteGraph(UBlueprint* Blueprint, bool Construction, const FString& Data);
+    UFUNCTION(BlueprintCallable, Category="Downgrader")
+    static TArray<FString> DescribeActor(UBlueprint* Blueprint);
+    UFUNCTION(BlueprintCallable, Category="Downgrader")
+    static bool RestoreActor(UBlueprint* Blueprint, const TArray<FString>& Fields);
+    UFUNCTION(BlueprintCallable, Category="Downgrader")
+    static bool CompileChecked(UBlueprint* Blueprint);
+    UFUNCTION(BlueprintCallable, Category="Downgrader")
+    static TArray<FString> ReadFunctions(UBlueprint* Blueprint);
+    UFUNCTION(BlueprintCallable, Category="Downgrader")
+    static bool WriteFunctions(UBlueprint* Blueprint, const TArray<FString>& Functions);
+};

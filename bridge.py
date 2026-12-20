@@ -2,6 +2,7 @@
 import json
 import os
 import traceback
+import re
 import unreal as u
 
 root = os.environ["PD_ROOT"]
@@ -16,13 +17,33 @@ def msg(fr, en):
     return en if os.environ.get("PD_LANG") == "en" else fr
 
 
-def material_color(mat):
-    node = u.MaterialEditingLibrary.get_material_property_input_node(
-        mat, u.MaterialProperty.MP_BASE_COLOR)
-    check(node and node.get_class().get_name() == "MaterialExpressionConstant3Vector",
-          msg("Couleur de base non constante", "Base color is not a constant RGB value"))
-    color = node.get_editor_property("constant")
-    return [color.r, color.g, color.b]
+def material_inputs(mat):
+    result = {}
+    for prop in ("MP_BASE_COLOR", "MP_METALLIC", "MP_SPECULAR", "MP_ROUGHNESS",
+                 "MP_EMISSIVE_COLOR", "MP_NORMAL", "MP_AMBIENT_OCCLUSION"):
+        node = u.MaterialEditingLibrary.get_material_property_input_node(mat, getattr(u.MaterialProperty, prop))
+        if not node:
+            continue
+        kind = node.get_class().get_name()
+        data = {"node": kind}
+        if kind == "MaterialExpressionConstant3Vector":
+            color = node.get_editor_property("constant")
+            data["rgb"] = [color.r, color.g, color.b]
+        elif kind == "MaterialExpressionConstant":
+            data["r"] = node.get_editor_property("r")
+        elif kind in ("MaterialExpressionScalarParameter", "MaterialExpressionVectorParameter"):
+            data["parameter_name"] = str(node.get_editor_property("parameter_name"))
+            value = node.get_editor_property("default_value")
+            data["default_value"] = value if isinstance(value, float) else [value.r, value.g, value.b, value.a]
+        elif kind == "MaterialExpressionTextureSample":
+            tex = node.get_editor_property("texture")
+            if not tex:
+                continue
+            data["texture"] = tex.get_path_name().split(".")[0]
+        else:
+            continue
+        result[prop] = data
+    return check(result, msg("Aucune entrée simple du matériau", "No supported direct material inputs"))
 
 
 def slots(mesh):
@@ -35,9 +56,19 @@ def paint(row):
     mat = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
         label, folder, u.Material, u.MaterialFactoryNew()), label)
     edit = u.MaterialEditingLibrary
-    node = edit.create_material_expression(mat, u.MaterialExpressionConstant3Vector, -320, 0)
-    node.set_editor_property("constant", u.LinearColor(*row["color"], 1))
-    check(edit.connect_material_property(node, "", u.MaterialProperty.MP_BASE_COLOR), label)
+    for index, (prop, data) in enumerate(row["inputs"].items()):
+        node = edit.create_material_expression(mat, getattr(u, data["node"]), -400, index*240)
+        if "rgb" in data:
+            node.set_editor_property("constant", u.LinearColor(*data["rgb"], 1))
+        if "r" in data:
+            node.set_editor_property("r", data["r"])
+        if "parameter_name" in data:
+            node.set_editor_property("parameter_name", data["parameter_name"])
+            value = data["default_value"]
+            node.set_editor_property("default_value", u.LinearColor(*value) if isinstance(value, list) else value)
+        if "texture" in data:
+            node.set_editor_property("texture", check(assets.load_asset(data["texture"]), data["texture"]))
+        check(edit.connect_material_property(node, "", getattr(u.MaterialProperty, prop)), prop)
     check(assets.save_loaded_asset(mat, False), label)
 
 
@@ -65,12 +96,121 @@ def xyz(v):
     return [v.x, v.y, v.z]
 
 
+lights = {"PointLight": ["attenuation_radius", "source_radius"],
+          "SpotLight": ["attenuation_radius", "inner_cone_angle", "outer_cone_angle"],
+          "RectLight": ["attenuation_radius", "source_width", "source_height"],
+          "DirectionalLight": []}
+supported = set(lights) | {"CameraActor", "StaticMeshActor"}
+
+
+def actor_kind(actor):
+    cls = actor.get_class()
+    if cls.get_path_name().startswith("/Game/") and cls.get_name().endswith("_C"):
+        return "Blueprint"
+    return cls.get_name()
+
+
 def snapshot(a):
+    kind = actor_kind(a)
     r = a.get_actor_rotation()
-    mesh = check(a.static_mesh_component.static_mesh, msg("Mesh manquant", "Missing mesh"))
-    return dict(label=a.get_actor_label(), mesh=mesh.get_path_name().split(".")[0],
-                location=xyz(a.get_actor_location()), scale=xyz(a.get_actor_scale3d()),
-                rotation=[r.roll, r.pitch, r.yaw])
+    data = dict(kind=kind, label=a.get_actor_label(), location=xyz(a.get_actor_location()),
+                scale=xyz(a.get_actor_scale3d()), rotation=[r.roll, r.pitch, r.yaw])
+    if kind == "StaticMeshActor":
+        mesh = check(a.static_mesh_component.static_mesh, msg("Mesh manquant", "Missing mesh"))
+        data["mesh"] = mesh.get_path_name().split(".")[0]
+        data["overrides"] = [m.get_path_name().split(".")[0] if m else None
+                             for m in a.static_mesh_component.get_editor_property("override_materials")]
+    elif kind == "Blueprint":
+        data["blueprint"] = a.get_class().get_path_name().split(".")[0]
+    elif kind in lights:
+        c = a.get_component_by_class(u.LightComponent)
+        data["settings"] = {p: c.get_editor_property(p) for p in ["intensity", "cast_shadows"] + lights[kind]}
+        color = c.get_editor_property("light_color")
+        data["color"] = [color.r, color.g, color.b, color.a]
+    elif kind == "CameraActor":
+        c = a.get_component_by_class(u.CameraComponent)
+        data["settings"] = {p: c.get_editor_property(p) for p in
+                            ("field_of_view", "aspect_ratio", "constrain_aspect_ratio")}
+    return data
+
+
+def spawn(data):
+    kind = data["kind"]
+    cls = (assets.load_blueprint_class(data["blueprint"]) if kind == "Blueprint" else getattr(u, kind))
+    check(cls, data.get("blueprint", kind))
+    a = check(actors.spawn_actor_from_class(cls, u.Vector(*data["location"]),
+                                            u.Rotator(*data["rotation"])), data["label"])
+    a.set_actor_scale3d(u.Vector(*data["scale"]))
+    a.set_actor_label(data["label"])
+    if kind == "StaticMeshActor":
+        a.static_mesh_component.set_static_mesh(check(assets.load_asset(data["mesh"]), data["mesh"]))
+        for index, path in enumerate(data["overrides"]):
+            if path:
+                a.static_mesh_component.set_material(index, check(assets.load_asset(path), path))
+    elif kind in lights or kind == "CameraActor":
+        c = a.get_component_by_class(u.LightComponent if kind in lights else u.CameraComponent)
+        for key, value in data["settings"].items():
+            c.set_editor_property(key, value)
+        if "color" in data:
+            c.set_editor_property("light_color", u.Color(*data["color"]))
+
+
+def helper():
+    return check(getattr(u, "PDGraphLibrary", None),
+                 msg("Module Blueprint incompatible ou absent", "Missing or incompatible Blueprint helper"))
+
+
+def graph_signature(text):
+    classes = sorted(re.findall(r"Begin Object Class=[^\n]*?\.([A-Za-z0-9_]+) Name=", text))
+    return classes, text.count("LinkedTo=")
+
+
+def blueprint_data(obj, name):
+    pd = helper()
+    fields = list(pd.describe_actor(obj))
+    check(fields, msg("Seuls les enfants directs de Actor sont gérés", "Only direct Actor subclasses are supported"))
+    for i in range(1, len(fields), 6):
+        if fields[i] == "skip":
+            report.append([name, fields[i+1], fields[i+2], msg("À recréer", "Recreate manually")])
+    graphs = [pd.read_graph(obj, flag) for flag in (False, True)]
+    report.append([name, msg("Tester les événements en jeu. Fonctions, macros et paramètres avancés à contrôler.",
+                             "Test events in play mode. Review functions, macros and advanced settings.")])
+    return dict(path=name, kind="Blueprint", fields=fields, graphs=graphs, functions=list(pd.read_functions(obj)))
+
+
+def check_blueprint(bp, row):
+    pd = helper()
+    check(pd.compile_checked(bp), msg("Erreur ou avertissement de compilation", "Compile error or warning"))
+    for index, text in enumerate(row["graphs"]):
+        if text:
+            check(graph_signature(pd.read_graph(bp, bool(index))) == graph_signature(text),
+                  msg("Nœuds ou connexions différents", "Nodes or connections differ"))
+    restored = list(pd.describe_actor(bp))
+    funcs = list(pd.read_functions(bp))
+    for i in range(0, len(row["functions"]), 3):
+        label, guid, text = row["functions"][i:i+3]
+        check(any(funcs[j] == label and graph_signature(funcs[j+2]) == graph_signature(text)
+                  for j in range(0, len(funcs), 3)), msg("Fonction différente · ", "Function mismatch · ") + label)
+    for i in range(1, len(row["fields"]), 6):
+        field = row["fields"][i:i+6]
+        if field[0] != "skip":
+            check(any(restored[j:j+6] == field for j in range(1, len(restored), 6)),
+                  msg("Champ différent · ", "Field mismatch · ") + field[1])
+
+
+def rebuild_blueprint(row):
+    pd = helper()
+    folder, label = row["path"].rsplit("/", 1)
+    factory = u.BlueprintFactory()
+    factory.set_editor_property("parent_class", u.Actor)
+    bp = check(u.AssetToolsHelpers.get_asset_tools().create_asset(label, folder, u.Blueprint, factory), label)
+    check(pd.restore_actor(bp, row["fields"]), msg("Variable ou composant absent", "Missing field or component"))
+    check(pd.write_functions(bp, row["functions"]), msg("Fonction refusée", "Function rejected"))
+    for index, text in enumerate(row["graphs"]):
+        if text:
+            check(pd.write_graph(bp, bool(index), text) > 0, msg("Graphe refusé", "Graph rejected"))
+    check_blueprint(bp, row)
+    check(assets.save_loaded_asset(bp, False), label)
 
 
 def export(path, index):
@@ -79,8 +219,8 @@ def export(path, index):
         check(levels.load_level(name), name)
         items = []
         for a in actors.get_all_level_actors():
-            kind = a.get_class().get_name()
-            if kind == "StaticMeshActor":
+            kind = actor_kind(a)
+            if kind in supported or kind == "Blueprint":
                 try:
                     items.append(snapshot(a))
                 except Exception as exc:
@@ -91,10 +231,17 @@ def export(path, index):
     name = path[:-7]
     obj = check(assets.load_asset(name), name)
     kind = obj.get_class().get_name()
+    if kind == "Blueprint":
+        return blueprint_data(obj, name)
+    if kind == "MaterialInstanceConstant":
+        parent = check(obj.get_editor_property("parent"), name)
+        report.append([name, msg("Parent repris. Contrôler les paramètres de l’instance",
+                                 "Parent restored. Review instance overrides")])
+        return dict(path=name, kind=kind, parent=parent.get_path_name().split(".")[0])
     if kind == "Material":
-        color = material_color(obj)
-        report.append([name, msg("Seule la couleur de base est reprise", "Only base color is transferred")])
-        return dict(path=name, kind=kind, color=color)
+        inputs = material_inputs(obj)
+        report.append([name, msg("Entrées directes reprises · ", "Direct inputs transferred · ") + ", ".join(inputs) + msg(" · vérifier les autres canaux", " · check other channels")])
+        return dict(path=name, kind=kind, inputs=inputs)
     ext = {"StaticMesh": ".fbx", "Texture2D": ".tga", "SoundWave": ".wav"}.get(kind)
     check(ext, kind + msg(" non pris en charge", " unsupported"))
     task = u.AssetExportTask()
@@ -114,18 +261,22 @@ def export(path, index):
 
 def rebuild(row):
     name = row["path"]
-    if row["kind"] == "Material":
+    if row["kind"] == "Blueprint":
+        rebuild_blueprint(row)
+    elif row["kind"] == "MaterialInstanceConstant":
+        parent = check(assets.load_asset(row["parent"]), row["parent"])
+        folder, label = name.rsplit("/", 1)
+        instance = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
+            label, folder, u.MaterialInstanceConstant, u.MaterialInstanceConstantFactoryNew()), name)
+        u.MaterialEditingLibrary.set_material_instance_parent(instance, parent)
+        check(assets.save_loaded_asset(instance, False), name)
+    elif row["kind"] == "Material":
         paint(row)
     elif row["kind"] == "World":
         check(levels.new_level(name), name)
         for data in row["actors"]:
             try:
-                mesh = check(assets.load_asset(data["mesh"]), data["mesh"])
-                a = check(actors.spawn_actor_from_class(u.StaticMeshActor, u.Vector(*data["location"]),
-                                                        u.Rotator(*data["rotation"])), name)
-                a.static_mesh_component.set_static_mesh(mesh)
-                a.set_actor_scale3d(u.Vector(*data["scale"]))
-                a.set_actor_label(data["label"])
+                spawn(data)
             except Exception as exc:
                 report.append([name, data["label"], str(exc)])
         check(levels.save_current_level(), name)
@@ -162,19 +313,26 @@ def verify(row):
     if row["kind"] == "World":
         check(levels.load_level(name), name)
         found = [snapshot(a) for a in actors.get_all_level_actors()
-                 if a.get_class().get_name() == "StaticMeshActor"]
-        def key(d):
-            return json.dumps(d, sort_keys=True, default=str)
+                 if actor_kind(a) in supported or actor_kind(a) == "Blueprint"]
         def normalized(d):
-            return key([d["label"], d["mesh"]] + [round(v, 3) or 0
-                       for k in ("location", "rotation", "scale") for v in d[k]])
+            def rounded(v):
+                if isinstance(v, list):
+                    return [rounded(x) for x in v]
+                if isinstance(v, dict):
+                    return {k: rounded(x) for k, x in v.items()}
+                return round(v, 3) or 0 if isinstance(v, float) else v
+            return json.dumps(rounded(d), sort_keys=True)
         check(sorted(map(normalized, found)) == sorted(map(normalized, row["actors"])),
               msg("Acteurs, références ou transformations différents", "Actors, references or transforms differ"))
     else:
         obj = check(assets.load_asset(name), name)
         check(obj.get_class().get_name() == row["kind"], msg("Classe différente", "Class mismatch"))
+        if row["kind"] == "Blueprint":
+            check_blueprint(obj, row)
+        if row["kind"] == "MaterialInstanceConstant":
+            check(obj.get_editor_property("parent").get_path_name().split(".")[0] == row["parent"], name)
         if row["kind"] == "Material":
-            check(material_color(obj) == row["color"], msg("Couleur différente", "Base color mismatch"))
+            check(material_inputs(obj) == row["inputs"], msg("Entrées différentes", "Material inputs differ"))
         if row["kind"] == "StaticMesh" and slots(obj) != row["slots"]:
             report.append([name, msg("Affectations de matériaux différentes", "Material assignments differ")])
     return name
@@ -185,7 +343,7 @@ if stage == "export":
     rows = read("inventory.json")
 else:
     rows = read("export.json" if stage == "import" else "import.json")
-    rows.sort(key=lambda row: {"Material": 0, "World": 2}.get(row["kind"], 1))
+    rows.sort(key=lambda row: {"Texture2D": 0, "Material": 1, "MaterialInstanceConstant": 2, "StaticMesh": 3, "Blueprint": 4, "World": 5}.get(row["kind"], 1))
 for i, item in enumerate(rows):
     try:
         if stage == "export":

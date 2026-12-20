@@ -1,10 +1,10 @@
 # Project Downgrader
 
-**Windows x64 · UE 5 · English / Français · 0.2.0 alpha**
+**Windows x64 · UE 5 · English / Français · 0.3.0 alpha**
 
-Recover a static set from a newer Unreal Engine project in an older editor. Project Downgrader creates a separate project, rebuilds supported content, then restarts the target editor to check what actually loads. It leaves the original files in place.
+Recover a scene and simple Actor Blueprints from a newer Unreal Engine project in an older editor. Project Downgrader creates a separate project, rebuilds supported content, then restarts the target editor to check what actually loads. It leaves the original files in place.
 
-[Download the Windows preview](https://github.com/MMazerin/project-downgrader/releases/tag/v0.2.0-alpha.1) · [Guide en français](#français) · [Build and test](#development)
+[Previous Windows preview (0.2)](https://github.com/MMazerin/project-downgrader/releases/tag/v0.2.0-alpha.1) · [Guide en français](#français) · [Build and test](#development)
 
 ## Quick start
 
@@ -19,12 +19,20 @@ Recover a static set from a newer Unreal Engine project in an older editor. Proj
 | Content | Coverage |
 | --- | --- |
 | Static meshes and simple levels | FBX geometry and loaded StaticMeshActor labels, mesh references and world transforms |
-| Materials | Only a Constant3Vector connected directly to Base Color. Mesh slots are reassigned by index when available. Other channels and actor overrides are lost. |
+| Actor Blueprints | Experimental. Direct children of Actor, primary Event Graph, construction script, simple functions, primitive variables, scene and static mesh components. Requires matching native helpers at both ends. |
+| Lights and cameras | Point, spot, rectangular and directional lights with selected properties. CameraActor field of view and aspect ratio. |
+| Materials | Direct scalar and RGB constants, scalar and vector parameters, basic texture samples. Mesh slots and overrides by index. Material instances retain their parent only. |
 | Texture2D and SoundWave | Experimental TGA and WAV round trips |
-| Blueprints, material instances, animations, sequences, lights, landscapes and World Partition | Manual work required. Only loaded static actors are considered. |
+| Other Blueprint classes, macros, timelines, animations, sequences, landscapes and World Partition | Manual work required. Only loaded actors are considered. |
 | Aximmetry and Pixotope | Experimental static set recovery. Cameras, tracking, video I/O, compositing, calibration, custom actors and show configuration require manual setup. |
 
 The tool scans packages under Content. It does not convert C++, plugins, project settings or external data. Geometry, shading, collisions, LODs, UVs and dependencies may differ. Even an empty map can load successfully. See [Epic’s asset versioning guide](https://dev.epicgames.com/documentation/en-us/unreal-engine/versioning-of-assets-and-packages-in-unreal-engine).
+
+### Blueprint scope
+
+Only use trusted local projects. Loading a level or spawning an actor can execute its construction script. The editor helper uses Unreal graph text, reconstructs the supported fields, compiles the new class and checks it after reloading. The report always flags Blueprints for review. A passing check cannot guarantee identical wiring or gameplay. Test actual behavior before relying on the copy.
+
+Matching helpers were built for Epic UE 5.9.0, 5.8.4 and 5.1.1. The engine BuildId must match. Studio builds do not load these helpers. Complex references between Blueprints, scene overrides, inheritance, custom C++ classes, replication, widgets, animation and level Blueprints need manual work. Intermediate graph text appears in Transit/export.json when available. The tool archives the generated target helper in Transit after verification.
 
 ## Read the report
 
@@ -59,7 +67,9 @@ L’application reconstruit les éléments pris en charge dans un nouveau projet
 3. Cliquer sur **Reconstruire une copie** puis **Voir le rapport**. Les éléments partiels sont inclus dans le nombre de packages relus. Vérifier les échecs, les éléments non vérifiés et les avertissements. Le journal de l’application indique aussi les erreurs de copie.
 4. Ouvrir `Recovered/Recovered.uproject` avec le bon éditeur, charger la carte manuellement et la comparer à l’original. Garder Transit pour les journaux et les réimports. Conserver Snapshot et Transit en local. Écarter toute copie interrompue.
 
-Les meshes statiques, les transformations des StaticMeshActor chargés et les couleurs unies directement reliées à Base Color sont repris. Les textures et sons restent expérimentaux. Les matériaux complexes, Blueprints, séquences, lumières, plugins, réglages et code sont à reprendre. Une carte vide peut être relue avec succès.
+La version 0.3 récupère aussi certaines lumières, les caméras standard, les entrées simples des matériaux et le parent des instances. Les paramètres propres aux instances, les matériaux complexes, les animations, les séquences, le code et les plugins restent à reprendre.
+
+Les Blueprints directement dérivés de Actor sont expérimentaux. Le logiciel tente de transférer le graphe principal, le script de construction, les fonctions simples, les variables élémentaires et les composants de scène ou de mesh statique. Les deux éditeurs Epic doivent disposer du module intégré correspondant exactement à leur build. Les macros, timelines, références complexes et propriétés propres aux acteurs placés peuvent se perdre. Vérifier la logique en jeu. Utiliser uniquement des sources de confiance car les scripts de construction peuvent s’exécuter. Une carte vide peut être relue avec succès.
 
 Pour Aximmetry et Pixotope, sélectionner le projet Unreal associé à une version enregistrée sous Windows. Les projets de plateau restent dans leur famille de moteurs. Seuls les décors statiques sont visés. Caméras, tracking, flux vidéo, calibration et compositing doivent être reconfigurés. LatencyCalibration est ignoré uniquement pendant les commandes Pixotope.
 
@@ -67,9 +77,10 @@ Avec Pixotope 26.2.1, le moteur a installé des dépendances Python sous Interme
 
 ## Development
 
-Build from PowerShell with a compatible .NET SDK. The smoke test uses a synthetic map, a mesh, a simple material and an intentionally unsupported material instance. It checks the source hashes and both report languages.
+Build locally with a compatible .NET SDK, installed UE editors and Visual Studio C++ toolchains. Run the native builds first. The .NET build embeds their editor DLLs and manifests. Without them the application falls back to asset recovery without Blueprint graphs. The integration test checks source hashes, both report languages, the material instance, a Blueprint event and a function after removing the helper. UE 5.1 uses MSVC 14.38 in the build script. Adjust the toolchain and engine root to match your workstation.
 
 ```powershell
+foreach ($version in '5.9','5.8','5.1') { ./Native/build.ps1 -Version $version }
 dotnet publish -c Release -o dist -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None
 ./tests/smoke.ps1
 ```

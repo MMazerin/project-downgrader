@@ -1,0 +1,5 @@
+{
+ "FileVersion":3, "Version":1, "VersionName":"0.3", "FriendlyName":"Project Downgrader Graph Bridge",
+ "EnabledByDefault":true, "CanContainContent":false,
+ "Modules":[{"Name":"PDGraph","Type":"Editor","LoadingPhase":"Default"}]
+}

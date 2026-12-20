@@ -5,8 +5,14 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon Condition="Exists('MM.ico')">MM.ico</ApplicationIcon>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.2.0</Version>
-    <DefaultItemExcludes>$(DefaultItemExcludes);lab/**;dist/**</DefaultItemExcludes>
+    <Version>0.3.0</Version>
+    <DefaultItemExcludes>$(DefaultItemExcludes);lab/**;dist/**;Native/**</DefaultItemExcludes>
   </PropertyGroup>
   <ItemGroup><EmbeddedResource Include="bridge.py" LogicalName="bridge.py" /></ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Native/PDGraph.uplugin" LogicalName="PDGraph.uplugin" />
+    <EmbeddedResource Include="dist/Graph/**/UnrealEditor-PDGraph.dll;dist/Graph/**/UnrealEditor.modules;dist/Graph/**/UnrealEditor.uclasses">
+      <LogicalName>Graph/%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
 </Project>

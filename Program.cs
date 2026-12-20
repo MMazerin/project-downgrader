@@ -31,12 +31,13 @@ class Dashboard : Form
     readonly List<Action> translate=new();
     CancellationTokenSource cancellation;
     bool busy;
+    Engine selectedSource;
     string last="", reportPath="";
     readonly string preference=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"ProjectDowngrader","language.txt");
 
     public Dashboard()
     {
-        Text="Project Downgrader   /   0.2.0 Alpha";
+        Text="Project Downgrader   /   0.3.0 Alpha";
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font=new Font("Segoe UI",10);
         BackColor=Color.FromArgb(22,28,37);
@@ -63,7 +64,7 @@ class Dashboard : Form
             Place(b,x,y,w,36,fr,en);
         }
         Place(new Label {Text="Project Downgrader",Font=new Font("Segoe UI",21,FontStyle.Bold)},27,16,365,48);
-        Place(new Label {Text="UE 5   /   0.2 ALPHA",ForeColor=mint},398,32,175,27);
+        Place(new Label {Text="UE 5   /   0.3 ALPHA",ForeColor=mint},398,32,175,27);
         Place(language,614,27,150,30);
         language.Items.AddRange(new[]{"Français","English"});
         Place(new Label(),30,81,690,25,"Projet source   ·   Ferme le projet avant la copie","Source project   ·   Close the project before copying");
@@ -88,9 +89,9 @@ class Dashboard : Form
             Place(new Label{ForeColor=color},30,y,160,29,fr,en);
             Place(new Label(),195,y,569,29,detail,translation);
         }
-        Row(296,mint,"Reconstruction","Rebuilt","Décors statiques, positions et couleurs de base unies","Static meshes, transforms and solid base colors");
-        Row(329,amber,"Expérimental","Experimental","Textures, sons et décors de plateau virtuel","Textures, audio and virtual production sets");
-        Row(362,Color.LightSteelBlue,"À reprendre","Manual work","Blueprints, shaders complexes, code, plugins et réglages plateau","Blueprints, complex shaders, code, plugins and broadcast settings");
+        Row(296,mint,"Reconstruction","Rebuilt","Décors, lumières, caméras et matériaux simples","Sets, lights, cameras and simple materials");
+        Row(329,amber,"Expérimental","Experimental","Blueprints Actor, instances de matériaux, textures, sons et plateaux","Actor Blueprints, material instances, textures, sound and virtual sets");
+        Row(362,Color.LightSteelBlue,"À reprendre","Manual work","Macros, animations, séquences, code, plugins et réglages avancés","Macros, animations, sequences, code, plugins and advanced settings");
         ButtonAt(start,30,407,216,"Reconstruire une copie","Rebuild a copy",async (_,_)=>await Launch());
         start.BackColor=mint;
         start.ForeColor=BackColor;
@@ -105,6 +106,7 @@ class Dashboard : Form
         journal.Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top|AnchorStyles.Bottom;
         MinimumSize=Size;
         project.TextChanged+=(_,_)=>RefreshEngines();
+        target.SelectedIndexChanged+=(_,_)=>ShowCapabilities();
         FormClosing+=(_,e)=>e.Cancel=busy;
         try {if(File.Exists(preference)) English=File.ReadAllText(preference)=="en";} catch(IOException){}
         language.SelectedIndexChanged+=(_,_)=>{
@@ -125,9 +127,27 @@ class Dashboard : Form
         catch(Exception ex){journal.AppendText(ex.Message);}
     }
 
+    void ShowCapabilities()
+    {
+        if(selectedSource==null || target.SelectedItem is not Engine engine) return;
+        try
+        {
+            bool graphs=Migration.SupportsGraphs(selectedSource) && Migration.SupportsGraphs(engine);
+            journal.Text="Source · "+selectedSource+Environment.NewLine+
+                (graphs ? T("Blueprints Actor · Module disponible pour les deux versions.",
+                            "Actor Blueprints · Helper available for both builds.")
+                        : T("Blueprints Actor indisponibles pour ces versions. Les autres assets seront traités.",
+                            "Actor Blueprints unavailable for these builds. Other assets will still be processed."))+
+                Environment.NewLine+T("Utilise un projet de confiance. Les scripts de construction peuvent s’exécuter.",
+                                      "Use a trusted project. Construction scripts may run.");
+        }
+        catch(Exception ex){journal.Text=ex.Message;}
+    }
+
     void RefreshEngines()
     {
         var previous=target.SelectedItem as Engine;
+        selectedSource=null;
         target.Items.Clear();
         start.Enabled=false;
         state.Text=T("Sélectionne un projet","Select a project");
@@ -137,13 +157,13 @@ class Dashboard : Form
         {
             var engines=Engine.Scan();
             var source=Migration.Source(project.Text,engines);
+            selectedSource=source;
             state.Text=$"UE {source.Version}   →   {T("Cible","Target")}";
             foreach(var e in engines.Where(source.CanTarget)) target.Items.Add(e);
             if(target.Items.Count==0) throw new Exception(T("Aucun moteur antérieur compatible.","No compatible older engine."));
             if(previous!=null && target.Items.Contains(previous)) target.SelectedItem=previous;
             else if(source.Family!="Epic" || ((Engine)target.Items[0]).Family=="Epic") target.SelectedIndex=0;
             start.Enabled=true;
-            journal.AppendText(Environment.NewLine+"Source · "+source);
         }
         catch(Exception ex){journal.Text=ex.Message;}
     }

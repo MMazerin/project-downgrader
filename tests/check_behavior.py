@@ -1,0 +1,20 @@
+import unreal as u
+
+levels = u.get_editor_subsystem(u.LevelEditorSubsystem)
+assert levels.load_level("/Game/Maps/Test")
+actors = u.get_editor_subsystem(u.EditorActorSubsystem).get_all_level_actors()
+a = next(x for x in actors if x.get_actor_label() == "Logic")
+assert a.get_editor_property("Score") == 42
+block = a.get_component_by_class(u.StaticMeshComponent)
+assert block.static_mesh.get_name() == "Cube"
+assert block.get_editor_property("relative_location").z == 40
+assert not a.get_editor_property("hidden")
+a.call_method("HideTest")
+assert a.get_editor_property("hidden")
+a.call_method("ShowTest")
+assert not a.get_editor_property("hidden")
+lamp = next(x for x in actors if isinstance(x, u.PointLight))
+assert lamp.light_component.get_editor_property("intensity") == 2468
+camera = next(x for x in actors if isinstance(x, u.CameraActor))
+assert camera.camera_component.get_editor_property("field_of_view") == 62
+u.log("PD_BEHAVIOR_OK")
