@@ -9,6 +9,12 @@ class PDGRAPH_API UPDGraphLibrary : public UBlueprintFunctionLibrary
     GENERATED_BODY()
 public:
     UFUNCTION(BlueprintCallable, Category="Downgrader")
+    static UObject* NewDataInstance(UBlueprint* Blueprint, const FString& Path);
+    UFUNCTION(BlueprintCallable, Category="Downgrader")
+    static bool CompileEffect(UObject* Asset, int32 Count, bool Force);
+    UFUNCTION(BlueprintCallable, Category="Downgrader")
+    static bool BuildPatch(UObject* Asset, const FString& Text, int32 Nodes, int32 Edges);
+    UFUNCTION(BlueprintCallable, Category="Downgrader")
     static bool FillCollection(UObject* Asset, UObject* Source, const FString& Prefix, const TArray<FString>& Entries);
     UFUNCTION(BlueprintCallable, Category="Downgrader")
     static bool WaveSelector(UObject* Asset, const TArray<FString>& Paths, bool Verify);

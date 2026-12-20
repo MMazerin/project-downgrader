@@ -2,9 +2,17 @@
 
 [Français](README.fr.md) · **English** · [Release notes](README.md#english)
 
-**Windows x64 · UE 5 · English / Français · 0.12.0-beta.2**
+**Windows x64 · UE 5 · English / Français · 0.13.0-beta.3**
 
 Recover a scene and simple Actor Blueprints from a newer Unreal Engine project in an older editor. Project Downgrader creates a separate project, rebuilds supported content, then restarts the target editor to check what actually loads. It leaves the original files in place.
+
+### Release notes 0.13.0-beta.3
+
+**Selective recovery beta targeting Unreal Engine 5.1.** The features below require a native helper matching the target build. Back up the project, close editors and test outside production. Compilation and reload checks cannot guarantee visual or audio fidelity.
+
+- **Blueprints** — The text bridge reconstructs data schemas, instances of PrimaryDataAsset subclasses and supported child actor, Niagara and Text3D components. Data classes omit their functions. Graphs depending on macros, missing functions or third-party modules may fail. Compiler messages are linked to identified Blueprints in the report. Text3D is enabled in the copies if requested by the project and available in both supported installations. Check fonts, alignment and styles.
+- **Niagara** — For selected sprite stacks, the tool follows module links, restores selected spawn and lifetime parameters and compiles the system. This step uses the CascadeToNiagaraConverter plugin shipped with UE 5.1 and offscreen rendering. The machine must support running the editor with rendering enabled. Check omitted emitters, materials, dynamic inputs, curves and motion. Standalone emitters and custom scripts remain archived.
+- **MetaSounds** — For compatible single-page patches and sources, the tool transfers variables, reconnects inputs and reroutes, and translates default values. UE 5.1 builds the graph before saving and after reopening. The report lists omitted interfaces and any downgrade from Random Get 1.1 to 1.0. Audition routing, spatialization, triggers and mixing. If reconstruction fails, a fallback Sound Cue may provide a sample preview.
 
 ### Release notes 0.12.0-beta.2
 
@@ -12,8 +20,8 @@ If Unreal reports no writable cache nodes on startup and recommends an in-memory
 
 With a matching UE 5.1 helper and a source using the text bridge, the tool also handles selected Blueprints derived from `StaticMeshActor`. It checks inherited meshes, material overrides, supported components and graph compilation. Test skipped branches, child actors and effects in play mode.
 
-- **Niagara** — Material-linked parameter collections can recover identified scalars and colors, including additional values of known types. Reload checks compare the link, namespace, names, types and values. Systems, emitters and scripts still require reconstruction.
-- **MetaSounds** — For sources with 1 to 32 direct references to available Sound Waves, the tool attempts a separate Sound Cue under `/Game/PD_Audio`. It previews samples without restoring mixing, modulation or triggers. The first sound is the default branch. The integer parameter `SampleIndex` selects subsequent sounds starting at 0. The MetaSound remains classified as failed.
+- **Niagara** — Material-linked parameter collections can recover identified scalars and colors, including additional values of known types. Reload checks compare the link, namespace, names, types and values. For sprite systems, see version 0.13 above.
+- **MetaSounds** — For unreconstructed sources with 1 to 32 direct references to available Sound Waves, the tool attempts a separate Sound Cue under `/Game/PD_Audio`. It previews samples without restoring mixing, modulation or triggers. The first sound is the default branch. The integer parameter `SampleIndex` selects subsequent sounds starting at 0. The MetaSound remains classified as failed.
 - **Local archives** — In `Transit`, each `graph-N.json` records the source path, detected references and emitter names or samples found. The `shader-N.t3d` file retains the exported text. These files can be large and confidential. Keep them with the working copy.
 
 ### Release notes 0.11.0-beta.1
@@ -109,3 +117,9 @@ dotnet bin/Release/net8.0-windows/Downgrader.dll "D:\Project\Project.uproject" 5
 ### Offline plugin audit
 
 Run `Downgrader.exe --audit Project.uproject new-report.txt en` (or `fr`). Lists ASCII module references found within the first 512 KiB of each map and asset under Content for plugins declared in the local Plugins directory. An empty result does not prove compatibility. No editor is launched.
+
+### Compare runs and free disk space
+
+From the repository, run `python tests/compare_runs.py old/PD_... new/PD_...` on two outputs with the same inventory. The test flags assets that no longer reload, missing compiled Blueprint functions and lost event or construction graphs. It does not compare node behavior or rendering.
+
+After closing the editors and validating the copy, you can remove the temporary `Snapshot` folder if you keep the original project. Keep `Recovered`, `Porting`, the reports and `Transit` for reimport files, logs and graph archives. Check for local edits before deleting an earlier conversion.

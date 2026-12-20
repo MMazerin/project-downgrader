@@ -3,6 +3,15 @@
 #if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
 #include "Engine/UserDefinedEnum.h"
 #include "NiagaraParameterCollection.h"
+#include "MetasoundFrontendGraph.h"
+#include "MetasoundUObjectRegistry.h"
+#include "MetasoundAssetBase.h"
+#include "NiagaraSystem.h"
+#include "NiagaraComponent.h"
+#include "Components/ChildActorComponent.h"
+#include "Engine/DataAsset.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "MetasoundFrontendDocument.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/PanelWidget.h"
@@ -86,14 +95,16 @@ bool UPDGraphLibrary::SetAssetField(UObject* Asset, bool Slot, const FString& Fi
     static const TSet<FString> Types={TEXT("MaterialParameterCollection"),TEXT("TextureRenderTarget2D"),
         TEXT("TextureRenderTargetVolume"),TEXT("TextureRenderTargetCube"),TEXT("RuntimeVirtualTexture"),
         TEXT("SoundClass"),TEXT("AudioBus"),TEXT("PhysicalMaterial")};
-    if (!Types.Contains(Asset->GetClass()->GetName()) && !Asset->IsA<UWidget>() && !Asset->IsA<UPanelSlot>()) return false;
+    if (Asset->IsA<UPrimaryDataAsset>() && (!Asset->GetClass()->ClassGeneratedBy || Field.IsEmpty())) return false;
+    if (!Asset->IsA<UPrimaryDataAsset>() && !Types.Contains(Asset->GetClass()->GetName()) && !Asset->IsA<UWidget>() && !Asset->IsA<UPanelSlot>()) return false;
     FProperty* P=Asset->GetClass()->FindPropertyByName(FName(*Field));
     if (!P || P->HasAnyPropertyFlags(CPF_Transient|CPF_Deprecated|CPF_InstancedReference)) return false;
+    if (Asset->IsA<UPrimaryDataAsset>() && P->GetOwnerClass()!=Asset->GetClass()) return false;
     void* Address=P->ContainerPtrToValuePtr<void>(Asset);
     if (Index>=0)
     {
         FArrayProperty* Array=CastField<FArrayProperty>(P);
-        if (!Array || (Field!=TEXT("ScalarParameters") && Field!=TEXT("VectorParameters") &&
+        if (!Array || Index>65535 || (!Asset->IsA<UPrimaryDataAsset>() && Field!=TEXT("ScalarParameters") && Field!=TEXT("VectorParameters") &&
             Field!=TEXT("ChildClasses"))) return false;
         FScriptArrayHelper Helper(Array,Address);
         Helper.ExpandForIndex(Index);
@@ -171,7 +182,7 @@ bool UPDGraphLibrary::RestoreCurve(UObject* Curve, const TArray<FString>& Lines)
 bool UPDGraphLibrary::RestoreMembers(UBlueprint* Blueprint, const TArray<FString>& Variables, const TArray<FString>& Defaults)
 {
 #if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
-    if (!Blueprint || (!PDActorParent(Blueprint)) || !Blueprint->NewVariables.IsEmpty() ||
+    if (!Blueprint || (!PDActorParent(Blueprint) && Blueprint->ParentClass!=UPrimaryDataAsset::StaticClass()) || !Blueprint->NewVariables.IsEmpty() ||
         Variables.Num()!=Defaults.Num()) return false;
     FArrayProperty* P = FindFProperty<FArrayProperty>(UBlueprint::StaticClass(), TEXT("NewVariables"));
     if (!P) return false;
@@ -414,11 +425,33 @@ TArray<FString> UPDGraphLibrary::DescribeActor(UBlueprint* Blueprint)
             FString Parent;
             for (USCS_Node* Other : S->GetAllNodes())
                 if (Other && Other->GetChildNodes().Contains(Node)) Parent = Other->GetVariableName().ToString();
-            const bool Supported = Node->ComponentClass == USceneComponent::StaticClass() ||
+            FString AssetPath=Mesh && Mesh->GetStaticMesh() ? Mesh->GetStaticMesh()->GetPathName() : FString();
+            bool IsEffect=false;
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+            if (Scene && Scene->GetClass()->GetPathName()==TEXT("/Script/Text3D.Text3DComponent"))
+            {
+                if (auto* Text=FindFProperty<FTextProperty>(Scene->GetClass(),TEXT("Text")))
+                {
+                    IsEffect=true;
+                    AssetPath=Text->GetPropertyValue_InContainer(Scene).ToString();
+                }
+            }
+            if (auto* Child=Cast<UChildActorComponent>(Scene))
+            {
+                IsEffect=true;
+                if (Child->GetChildActorClass()) AssetPath=Child->GetChildActorClass()->GetPathName();
+            }
+            if (auto* FX=Cast<UNiagaraComponent>(Scene))
+            {
+                IsEffect=true;
+                if (FX->GetAsset()) AssetPath=FX->GetAsset()->GetPathName()+(FX->bAutoActivate ? TEXT("|1") : TEXT("|0"));
+            }
+#endif
+            const bool Supported = IsEffect || Node->ComponentClass == USceneComponent::StaticClass() ||
                                    Node->ComponentClass == UStaticMeshComponent::StaticClass();
             Out.Append({Supported && Scene ? TEXT("component") : TEXT("skip"), Node->GetVariableName().ToString(),
                         GetNameSafe(Node->ComponentClass), Parent, Scene ? Scene->GetRelativeTransform().ToString() : FString(),
-                        Mesh && Mesh->GetStaticMesh() ? Mesh->GetStaticMesh()->GetPathName() : FString()});
+                        AssetPath});
         }
     }
     return Out;
@@ -487,7 +520,17 @@ bool UPDGraphLibrary::RestoreActor(UBlueprint* Blueprint, const TArray<FString>&
         if (Fields[I] == TEXT("component"))
         {
             const bool IsMesh = Fields[I+2] == TEXT("StaticMeshComponent");
-            USCS_Node* Node = S->CreateNode(IsMesh ? UStaticMeshComponent::StaticClass() : USceneComponent::StaticClass(), Name);
+            UClass* ComponentType=IsMesh ? UStaticMeshComponent::StaticClass() : USceneComponent::StaticClass();
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+            if (Fields[I+2]==TEXT("Text3DComponent"))
+            {
+                ComponentType=FindObject<UClass>(nullptr,TEXT("/Script/Text3D.Text3DComponent"));
+                if (!ComponentType || !ComponentType->IsChildOf(USceneComponent::StaticClass())) return false;
+            }
+            if (Fields[I+2]==TEXT("ChildActorComponent")) ComponentType=UChildActorComponent::StaticClass();
+            if (Fields[I+2]==TEXT("NiagaraComponent")) ComponentType=UNiagaraComponent::StaticClass();
+#endif
+            USCS_Node* Node = S->CreateNode(ComponentType, Name);
             USceneComponent* Component = Cast<USceneComponent>(Node->ComponentTemplate);
             FTransform Relative;
             if (!Component || !Relative.InitFromString(Fields[I+4])) return false;
@@ -498,6 +541,30 @@ bool UPDGraphLibrary::RestoreActor(UBlueprint* Blueprint, const TArray<FString>&
                 if (!Asset) return false;
                 CastChecked<UStaticMeshComponent>(Component)->SetStaticMesh(Asset);
             }
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+            if (Fields[I+2]==TEXT("Text3DComponent"))
+            {
+                auto* Text=FindFProperty<FTextProperty>(ComponentType,TEXT("Text"));
+                if (!Text) return false;
+                Text->SetPropertyValue_InContainer(Component,FText::FromString(Fields[I+5]));
+            }
+            if (auto* Child=Cast<UChildActorComponent>(Component))
+            {
+                if (!Fields[I+5].StartsWith(TEXT("/Game/"))) return false;
+                UClass* Class=LoadClass<AActor>(nullptr,*Fields[I+5]);
+                if (!Class || Class==Blueprint->GeneratedClass) return false;
+                Child->SetChildActorClass(Class);
+            }
+            if (auto* FX=Cast<UNiagaraComponent>(Component))
+            {
+                FString Path,Active;
+                if (!Fields[I+5].Split(TEXT("|"),&Path,&Active) || !Path.StartsWith(TEXT("/Game/"))) return false;
+                UNiagaraSystem* System=LoadObject<UNiagaraSystem>(nullptr,*Path);
+                if (!System) return false;
+                FX->SetAsset(System);
+                FX->SetAutoActivate(Active==TEXT("1"));
+            }
+#endif
             Nodes.Add(Fields[I+1], Node);
         }
     }
@@ -600,5 +667,64 @@ bool UPDGraphLibrary::FillCollection(UObject* Asset, UObject* Source, const FStr
     return NPC->GetParameters().Num()==Entries.Num()/3;
 #else
     return false;
+#endif
+}
+
+bool UPDGraphLibrary::BuildPatch(UObject* Asset, const FString& Text, int32 Nodes, int32 Edges)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    if (!Asset || Nodes<1 || Edges<1) return false;
+    const FString ClassName=Asset->GetClass()->GetName();
+    if (ClassName!=TEXT("MetaSoundPatch") && ClassName!=TEXT("MetaSoundSource")) return false;
+    FStructProperty* P=FindFProperty<FStructProperty>(Asset->GetClass(),TEXT("RootMetaSoundDocument"));
+    if (!P || P->Struct!=FMetasoundFrontendDocument::StaticStruct()) return false;
+    auto* Doc=P->ContainerPtrToValuePtr<FMetasoundFrontendDocument>(Asset);
+    if (!Text.IsEmpty())
+    {
+        const TCHAR* End=P->ImportText_Direct(*Text,Doc,Asset,PPF_None);
+        if (!End || *End) return false;
+    }
+    const auto& Data=Doc->RootGraph.Graph;
+    if (Data.Nodes.Num()!=Nodes || Data.Edges.Num()!=Edges) return false;
+    auto Runtime=Metasound::FFrontendGraphBuilder::CreateGraph(*Doc,TSet<FName>(),Asset->GetName());
+    if (!Runtime.IsValid()) return false;
+    if (!Text.IsEmpty()) Asset->MarkPackageDirty();
+    auto* Base=Metasound::IMetasoundUObjectRegistry::Get().GetObjectAsAssetBase(Asset);
+    if (!Base) return false;
+    Base->RegisterGraphWithFrontend();
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool UPDGraphLibrary::CompileEffect(UObject* Asset, int32 Count, bool Force)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    auto* System=Cast<UNiagaraSystem>(Asset);
+    if (!System || Count<1 || System->GetEmitterHandles().Num()!=Count) return false;
+    System->RequestCompile(Force);
+    System->WaitForCompilationComplete(false,false);
+    return System->IsValid() && (FApp::CanEverRender() ? System->IsReadyToRun() : !Force);
+#else
+    return false;
+#endif
+}
+
+UObject* UPDGraphLibrary::NewDataInstance(UBlueprint* Blueprint, const FString& Path)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    if (!Blueprint || Blueprint->ParentClass!=UPrimaryDataAsset::StaticClass() ||
+        !Blueprint->GeneratedClass || Blueprint->GeneratedClass->HasAnyClassFlags(CLASS_Abstract) ||
+        !Path.StartsWith(TEXT("/Game/")) || !FPackageName::IsValidLongPackageName(Path) ||
+        FPackageName::DoesPackageExist(Path) || FindPackage(nullptr,*Path)) return nullptr;
+    auto* Package=CreatePackage(*Path);
+    auto* Result=NewObject<UPrimaryDataAsset>(Package, Blueprint->GeneratedClass,
+        FName(*FPackageName::GetLongPackageAssetName(Path)), RF_Public|RF_Standalone|RF_Transactional);
+    FAssetRegistryModule::AssetCreated(Result);
+    Result->MarkPackageDirty();
+    return Result;
+#else
+    return nullptr;
 #endif
 }

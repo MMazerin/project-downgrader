@@ -65,6 +65,26 @@ record Engine(Version Version, string Exe, string Id, string Family)
 
 static class Migration
 {
+    internal static IEnumerable<(string Package,string Message)> CompilerNotes(string content,string log)
+    {
+        var prefix=Path.TrimEndingDirectorySeparator(Path.GetFullPath(content)).Replace('\\','/')+"/";
+        const string marker=".uasset: [Compiler] ";
+        var seen=new HashSet<(string,string)>();
+        foreach(string raw in File.ReadLines(log))
+        {
+            if(!raw.Contains("LogBlueprint: Error:") && !raw.Contains("LogBlueprint: Warning:")) continue;
+            string line=raw.Replace('\\','/');
+            int start=line.IndexOf(prefix,StringComparison.OrdinalIgnoreCase);
+            if(start<0) continue;
+            start+=prefix.Length;
+            int end=line.IndexOf(marker,start,StringComparison.OrdinalIgnoreCase);
+            if(end<=start) continue;
+            string package="/Game/"+line[start..end];
+            string detail=line[(end+marker.Length)..].Split(" from Source: ",2)[0].Trim();
+            if(detail.Length!=0 && seen.Add((package,detail))) yield return (package,detail);
+        }
+    }
+
     public static bool SupportsGraphs(Engine engine) => InstallGraphBridge(null,engine);
 
     static bool InstallGraphBridge(string project, Engine engine)
@@ -132,16 +152,24 @@ static class Migration
         string work = Path.Combine(root,"Transit");
         Directory.CreateDirectory(work);
         string FileIn(string name) => Path.Combine(work,name);
+        bool HasText3D(Engine engine) => new[]{"Experimental","VirtualProduction"}.Any(group=>
+            File.Exists(Path.Combine(Path.GetDirectoryName(engine.Exe)!,"..","..","Plugins",group,"Text3D","Text3D.uplugin")));
+        var descriptor=JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(project),
+            new JsonSerializerOptions { AllowTrailingCommas=true, ReadCommentHandling=JsonCommentHandling.Skip });
+        bool wantsText=descriptor.TryGetProperty("Plugins",out var plugins) && plugins.ValueKind==JsonValueKind.Array &&
+            plugins.EnumerateArray().Any(p=>p.TryGetProperty("Name",out var n) && n.GetString()=="Text3D" &&
+                p.TryGetProperty("Enabled",out var enabled) && enabled.ValueKind==JsonValueKind.True);
+        bool textEnabled=wantsText && target.Id=="5.1" && HasText3D(source) && HasText3D(target);
         string Prepare(string sub, Engine engine)
         {
             string dir = Path.Combine(root,sub);
             Directory.CreateDirectory(Path.Combine(dir,"Content"));
             string path = Path.Combine(dir,sub+".uproject");
+            var modules=new List<string>{"PythonScriptPlugin","SequencerScripting","EditorScriptingUtilities"};
+            if(textEnabled) modules.Add("Text3D");
             File.WriteAllText(path, JsonSerializer.Serialize(new {
                 FileVersion=3, EngineAssociation=engine.Id,
-                Plugins=new[]{new {Name="PythonScriptPlugin",Enabled=true},
-                              new {Name="SequencerScripting",Enabled=true},
-                              new {Name="EditorScriptingUtilities",Enabled=true}}
+                Plugins=modules.Select(name=>new {Name=name,Enabled=true})
             }));
             return path;
         }
@@ -169,6 +197,8 @@ static class Migration
         var issues = new Dictionary<string,List<string>>(StringComparer.OrdinalIgnoreCase);
         var verified = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var warnings = new List<string>();
+        if(wantsText && !textEnabled)
+            warnings.Add(T("Text3D non activé. Contrôler les acteurs de texte.","Text3D disabled. Check text actors."));
         bool readGraphs=InstallGraphBridge(temp,source);
         bool writeGraphs=InstallGraphBridge(result,target);
         if(!readGraphs || !writeGraphs)
@@ -223,10 +253,12 @@ static class Migration
         string phase="";
         int Stage(Engine engine, string path, string stage)
         {
-            phase=stage switch { "export"=>"Export", "import"=>"Import", "logic"=>"Blueprints", _=>T("Contrôle","Verification") };
+            phase=stage switch { "export"=>"Export", "import"=>"Import", "logic"=>"Blueprints", "effects"=>"Niagara", "levels"=>T("Niveaux","Levels"), _=>T("Contrôle","Verification") };
             var psi = new ProcessStartInfo(engine.Exe) { UseShellExecute=false, CreateNoWindow=true };
-            foreach (var arg in new[]{path,"-run=pythonscript","-DisablePipInstall","-script="+FileIn("bridge.py").Replace('\\','/'),
-                "-abslog="+FileIn(stage+".log"),"-nullrhi","-unattended","-nop4","-nosplash","-NoSound",
+            bool effects=stage=="effects";
+            foreach (var arg in new[]{path,effects?"-EnablePlugins=CascadeToNiagaraConverter":"-run=pythonscript","-DisablePipInstall",
+                (effects?"-ExecutePythonScript=":"-script=")+FileIn("bridge.py").Replace('\\','/'),
+                "-abslog="+FileIn(stage+".log"),effects?"-RenderOffscreen":"-nullrhi","-unattended","-nop4","-nosplash","-NoSound",
                 "-ExecCmds=Interchange.FeatureFlags.Import.FBX 0"}) psi.ArgumentList.Add(arg);
             if(engine.Family=="Pixotope") psi.ArgumentList.Add("-DisablePlugins=LatencyCalibration");
             psi.Environment["PIP_NO_INDEX"]="1";
@@ -237,6 +269,7 @@ static class Migration
             psi.Environment["PD_ROOT"] = work;
             psi.Environment["PD_STAGE"] = stage;
             if(writeGraphs && target.Id=="5.1") psi.Environment["PD_SHADER"]="1";
+            if(textEnabled) psi.Environment["PD_TEXT"]="1";
             if(source.Family=="Epic" && target.Family=="Epic")
                 psi.Environment["PD_MINOR"]=target.Version.Minor.ToString();
             int Execute()
@@ -257,7 +290,8 @@ static class Migration
             string stageLog=FileIn(stage+".log");
             int code=Execute();
             if(code!=0 && !File.Exists(manifest) && !File.Exists(issuesPath) && File.Exists(stageLog) &&
-               File.ReadLines(stageLog).Any(line=>line.Contains("no writable nodes available") &&
+               File.ReadLines(stageLog).Any(line=>(line.Contains("no writable nodes available") ||
+                                                   line.Contains("no readable or writable nodes available")) &&
                                                        line.Contains("-DDC-ForceMemoryCache")))
             {
                 stop.ThrowIfCancellationRequested();
@@ -272,6 +306,9 @@ static class Migration
             if(File.Exists(issuesPath))
                 foreach (var line in JsonSerializer.Deserialize<string[][]>(File.ReadAllText(issuesPath))!)
                     Issue(line[0],phase+" · "+string.Join(" · ",line.Skip(1)));
+            if(stage=="logic" && File.Exists(stageLog))
+                foreach(var note in CompilerNotes(Path.Combine(root,"Recovered","Content"),stageLog))
+                    Issue(note.Package,T("Compilateur Blueprint · ","Blueprint compiler · ")+note.Message);
             bool completedWithErrors=code==1 && File.Exists(issuesPath) &&
                 File.ReadLines(FileIn(stage+".log")).Any(line=>line.EndsWith("LogPython: PD_OK_"+stage,StringComparison.Ordinal));
             if ((code != 0 && !completedWithErrors) || !File.Exists(manifest))
@@ -312,6 +349,19 @@ static class Migration
             }
             log($"3 / 4    Import · {exported} packages · {target}");
             int imported=exported==0 ? 0 : Stage(target,result,"import");
+            if(File.Exists(FileIn("effects-request.json")))
+            {
+                log(T("Compilation Niagara hors écran","Offscreen Niagara compilation"));
+                try { imported+=Stage(target,result,"effects"); }
+                catch(Exception ex) when(ex is not OperationCanceledException)
+                {
+                    warnings.Add(ex.Message);
+                    foreach(var row in JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(FileIn("effects-request.json"))).EnumerateArray())
+                        Issue(row.GetProperty("path").GetString(),ex.Message);
+                }
+            }
+            if(File.Exists(FileIn("levels-request.json")))
+                imported+=Stage(target,result,"levels");
             if(imported>0 && File.Exists(FileIn("logic-request.json")))
             {
                 log(T("Compilation des graphes Blueprint", "Compiling Blueprint graphs"));

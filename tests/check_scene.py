@@ -6,11 +6,15 @@ import re
 from pathlib import Path
 
 source = ast.parse((Path(__file__).parents[1] / "bridge.py").read_text(encoding="utf-8"))
-names = {"same_orientation", "scene_differences", "fields_from_text", "widget_tree", "msg"}
+names = {"actor_key", "same_orientation", "scene_differences", "fields_from_text", "widget_tree", "msg"}
 source.body = [f for f in source.body if isinstance(f, ast.FunctionDef) and f.name in names]
 exec(compile(source, "bridge.py", "exec"))
 control_props = {"Text", "Padding"}
 assert same_orientation([0, 0, 180], [0, 0, -180])
+child = dict(kind="Blueprint", label="Fx37", child_of="Demo", blueprint="/Game/Fx")
+assert not list(scene_differences([child], [dict(child, label="Fx1")]))
+assert len(list(scene_differences([child], [child, child]))) == 1
+assert len(list(scene_differences([child], [dict(child, child_of="Other")]))) == 2
 assert same_orientation([30, 90, 30], [0, 90, 0])
 assert not same_orientation([0, 0, 0], [0, 0.01, 0])
 a = dict(kind="DecalActor", label="Light", rotation=[0, 0, 0], size=[5, 6, 9])

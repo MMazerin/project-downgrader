@@ -257,6 +257,9 @@ def snapshot(a):
     r = a.get_actor_rotation()
     data = dict(kind=kind, label=a.get_actor_label(), location=xyz(a.get_actor_location()),
                 scale=xyz(a.get_actor_scale3d()), rotation=[r.roll, r.pitch, r.yaw])
+    parent = a.get_parent_actor()
+    if parent:
+        data["child_of"] = parent.get_actor_label()
     if kind == "StaticMeshActor":
         mesh = check(a.static_mesh_component.static_mesh, msg("Mesh manquant", "Missing mesh"))
         data["mesh"] = mesh.get_path_name().split(".")[0]
@@ -580,6 +583,7 @@ def canonical_curve(lines):
 def archive_actor(obj, name, text, index):
     row = component_blueprint(obj, name, text, index)
     if "LinkedTo=" not in text:
+        check(not row.get("logic_only"),msg("Aucun composant ou graphe compatible","No supported components or graph"))
         return row
     try:
         cls = check(obj.generated_class(), name)
@@ -591,11 +595,15 @@ def archive_actor(obj, name, text, index):
         # Skip graphs using classes from a studio runtime not installed on the target.
         modules = set(re.findall(r"/Script/(\w+)\.", text))
         unknown = modules - {"CoreUObject", "Engine", "BlueprintGraph", "UnrealEd", "Kismet",
-                             "KismetCompiler", "InputCore", "SlateCore", "MediaAssets", "MediaUtils"}
+                             "KismetCompiler", "InputCore", "SlateCore", "MediaAssets", "MediaUtils", "Niagara","Text3D"}
         check(not unknown, msg("Modules manquants", "Missing modules") + " " + ", ".join(sorted(unknown)))
         row["logic"] = actor_logic(name, text, fetch)
     except Exception as error:
         report.append([name, msg("Composants seuls", "Components only"), str(error)])
+    if row.get("logic_only"):
+        check(row.get("logic") and any("LinkedTo=" in block for block in
+              row["logic"]["graphs"]+row["logic"]["functions"][2::3]),
+              msg("Aucun graphe autonome compatible","No supported standalone graph"))
     return row
 
 
@@ -755,7 +763,7 @@ def component_blueprint(obj, name, text, index):
         if not part or key in ("None", "DefaultSceneRoot") or key in components:
             continue
         cls = part.get_class().get_name()
-        if cls not in ("SceneComponent", "StaticMeshComponent"):
+        if cls not in ("SceneComponent", "StaticMeshComponent", "NiagaraComponent","ChildActorComponent","Text3DComponent"):
             report.append([name, key, cls, msg("Composant exclu", "Component excluded")])
             continue
         parent = str(lib.get_variable_name(lib.get_data(lib.get_parent_handle(data))))
@@ -768,7 +776,28 @@ def component_blueprint(obj, name, text, index):
         transform = "|".join(",".join("%.6f" % n for n in group) for group in (
             xyz(part.get_editor_property("relative_location")), (r.pitch, r.yaw, r.roll),
             xyz(part.get_editor_property("relative_scale3d"))))
-        components[key] = [cls, parent, transform, mesh.get_path_name() if mesh else ""]
+        path=mesh.get_path_name() if mesh else ""
+        if cls=="Text3DComponent":
+            if not os.getenv("PD_TEXT"):
+                report.append([name,key,msg("Module Text3D absent","Text3D plugin missing")])
+                continue
+            value=part.get_text() if hasattr(part,"get_text") else part.get_editor_property("text")
+            path=str(value)
+            if not any(r[0]==name and r[1]=="Text3D" for r in report):
+                report.append([name,"Text3D",msg("Vérifier police, style et alignement","Check font, style and alignment")])
+        if cls=="ChildActorComponent":
+            child=part.get_editor_property("child_actor_class")
+            if not child or not child.get_path_name().startswith("/Game/"):
+                report.append([name,key,msg("Classe enfant absente","Missing child class")])
+                continue
+            path=child.get_path_name()
+        if cls=="NiagaraComponent":
+            fx=part.get_asset() if hasattr(part,"get_asset") else part.get_editor_property("asset")
+            if not fx:
+                report.append([name,key,msg("Système absent","Missing system")])
+                continue
+            path=fx.get_path_name()+("|1" if part.get_editor_property("auto_activate") else "|0")
+        components[key] = [cls, parent, transform, path]
     fields, valid = ["Actor"], {"", "DefaultSceneRoot"}
     for _ in range(len(components)):
         before = len(valid)
@@ -780,13 +809,14 @@ def component_blueprint(obj, name, text, index):
             break
     for key in components.keys() - valid:
         report.append([name, key, msg("Parent absent", "Missing parent")])
-    check(base.get("base_mesh") or any(fields[i+5] for i in range(1, len(fields), 6)),
-          msg("Aucun maillage récupérable", "No recoverable mesh"))
+    logic_only=not (base.get("base_mesh") or any(fields[i+2]=="Text3DComponent" or
+          (fields[i+5] and fields[i+2]!="ChildActorComponent") for i in range(1, len(fields), 6)))
     report.append([name, msg("Composants compatibles. Contrôler les événements et les réglages. Archive locale",
                              "Compatible components. Check events and settings. Local archive"),
                    "shader-%s.t3d" % index])
     return dict(path=name, kind="Blueprint", fields=fields, graphs=["", ""],
-                functions=[], visual_only=True, **base)
+                functions=[], visual_only=True, uses_fx="NiagaraComponent" in fields,
+                children="ChildActorComponent" in fields, logic_only=logic_only, **base)
 
 
 
@@ -847,6 +877,30 @@ def check_blueprint(bp, row):
                   msg("Champ différent · ", "Field mismatch · ") + field[1])
 
 
+def available_components(row, exists):
+    fields = row["fields"]
+    kept = fields[:1]
+    missing = set()
+    for j in range(1, len(fields), 6):
+        part = fields[j:j+6]
+        if part[0] == "component":
+            if part[3] in missing:
+                report.append([row["path"], part[1], msg("Parent absent", "Missing parent"), part[3]])
+                missing.add(part[1])
+                continue
+            if part[2] in ("ChildActorComponent", "NiagaraComponent") and not exists(part[5].split(".")[0]):
+                reason = (msg("Enfant absent", "Missing child") if part[2]=="ChildActorComponent"
+                          else msg("Système Niagara absent", "Missing Niagara system"))
+                report.append([row["path"], part[1], reason, part[5]])
+                missing.add(part[1])
+                continue
+        kept.extend(part)
+    if missing and not row.get("base_mesh") and not row.get("logic_only"):
+        check(any(kept[i+2]=="Text3DComponent" or kept[i+5] for i in range(1,len(kept),6)),
+              msg("Aucun composant exploitable", "No usable component"))
+    return kept
+
+
 def rebuild_blueprint(row):
     pd = helper()
     folder, label = row["path"].rsplit("/", 1)
@@ -859,9 +913,15 @@ def rebuild_blueprint(row):
         check(assets.save_loaded_asset(bp, False), label)
         return
     factory = u.BlueprintFactory()
+    if row.get("children") or row.get("uses_fx"):
+        row["fields"]=available_components(row,assets.does_asset_exist)
     factory.set_editor_property("parent_class", u.StaticMeshActor if "base_mesh" in row else u.Actor)
     bp = check(u.AssetToolsHelpers.get_asset_tools().create_asset(label, folder, u.Blueprint, factory), label)
     check(pd.restore_actor(bp, row["fields"]), msg("Variable ou composant absent", "Missing field or component"))
+    if row.get("logic_only"):
+        apply_logic(bp,row)
+        row.update(row.pop("logic"))
+        return
     if "base_mesh" in row:
         c = u.get_default_object(bp.generated_class()).static_mesh_component
         if row["base_mesh"]:
@@ -990,6 +1050,341 @@ def collection_values(text, namespace, mpc):
     return result
 
 
+def ms_parts(text):
+    if not text.startswith("(") or not text.endswith(")"):
+        raise ValueError("MetaSound · ()")
+    fields, start, depth, quoted, escape = [], 1, 0, False, False
+    for i, char in enumerate(text):
+        if escape:
+            escape = False
+        elif quoted and char == "\\":
+            escape = True
+        elif char == '"':
+            quoted = not quoted
+        elif not quoted:
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth < 0 or (not depth and i != len(text)-1):
+                    raise ValueError("MetaSound · )")
+            elif depth == 1 and char == ",":
+                fields.append(text[start:i].strip())
+                start = i+1
+    if quoted or depth:
+        raise ValueError("MetaSound · syntax")
+    if text[start:-1]:
+        fields.append(text[start:-1].strip())
+    return fields
+
+
+def ms_fields(text):
+    items = ms_parts(text)
+    result = dict(x.split("=", 1) for x in items)
+    check(len(result) == len(items), "MetaSound · duplicate")
+    return result
+
+
+def ms_pack(data):
+    return "(" + ",".join(k+"="+v for k, v in data.items()) + ")"
+
+
+def ms_defaults(text):
+    # A single graph page has one literal per class input in 5.1.
+    text = text.replace("DefaultLiteral=(Type=Invalid),Defaults=((", "Defaults=((")
+    while "Defaults=((" in text:
+        pos = text.index("Defaults=((")
+        m = check(re.match(r'Defaults=\(\(Literal=(\((?:[^()"]|"(?:\\.|[^"\\])*"|\([^()]*\))*\))\)\)', text[pos:]),
+                  msg("Valeur de page complexe", "Complex page literal"))
+        text = text[:pos]+"DefaultLiteral="+m[1]+text[pos+m.end():]
+    return text
+
+
+def patch_data(text, source=False):
+    document = check(re.search(r"(?mi)^   RootMetaSoundDocument=([^\r\n]+)", text), "MetaSound")
+    doc = ms_fields(document[1])
+    check(not set(doc)-{"RootGraph", "Metadata", "Interfaces", "Dependencies"}, "MetaSound · subgraphs")
+    root = ms_fields(doc["RootGraph"])
+    pages = ms_parts(root.pop("PagedGraphs"))
+    check(len(pages)==1, msg("Plusieurs pages", "Multiple pages"))
+    graph = ms_fields(pages[0])
+    graph.pop("Style",None)
+    check(set(graph) in ({"Nodes","Edges"},{"Nodes","Edges","Variables"}),
+          msg("Structure de graphe inconnue", "Unknown graph structure"))
+    nodes = [ms_fields(n) for n in ms_parts(graph["Nodes"])]
+    edges = [ms_fields(e) for e in ms_parts(graph["Edges"])]
+    deps = []
+    templates = set()
+    adapted = False
+    for block in ms_parts(doc["Dependencies"]):
+        dep = ms_fields(block)
+        meta = ms_fields(dep["Metadata"])
+        if meta.get("Type") == "Template":
+            check(meta["ClassName"] in ('(Namespace="UE",Name="Input",Variant="Template")',
+                                        '(Namespace="UE",Name="Reroute")'), meta["ClassName"])
+            templates.add(dep["ID"])
+        else:
+            if (meta["ClassName"]=='(Namespace="Array",Name="Random Get",Variant="WaveAsset:Array")'
+                    and meta.get("Version")=="(Minor=1)"):
+                meta["Version"]="(Major=1)"
+                dep["Metadata"]=ms_pack(meta)
+                block=ms_pack(dep)
+                adapted=True
+            deps.append(ms_defaults(block))
+    kept = []
+    for node in nodes:
+        if node["ClassID"] not in templates:
+            kept.append(node)
+            continue
+        incoming = [e for e in edges if e["ToNodeID"]==node["ID"]]
+        check(len(incoming)==1, "MetaSound · input")
+        upstream = incoming[0]
+        edges.remove(upstream)
+        for edge in edges:
+            if edge["FromNodeID"]==node["ID"]:
+                for key in ("FromNodeID", "FromVertexID"):
+                    edge[key] = upstream[key]
+    pins = {}
+    for node in kept:
+        interface = ms_fields(node["Interface"])
+        for side in ("Inputs","Outputs"):
+            for item in ms_parts(interface.get(side, "()")):
+                vertex = ms_fields(item)
+                pins[node["ID"],side,vertex["VertexID"]] = vertex["TypeName"]
+    for e in edges:
+        check(pins[e["FromNodeID"],"Outputs",e["FromVertexID"]] ==
+              pins[e["ToNodeID"],"Inputs",e["ToVertexID"]], "MetaSound · pin")
+    graph["Nodes"] = "("+",".join(map(ms_pack,kept))+")"
+    graph["Edges"] = "("+",".join(map(ms_pack,edges))+")"
+    root["Graph"] = ms_pack(graph)
+    root["Interface"] = ms_defaults(root["Interface"])
+    interfaces = ms_parts(doc.get("Interfaces","()"))
+    unsupported = [v for v in interfaces if not v.startswith('(Name="MetaSound",')]
+    doc["Interfaces"] = '((Name="MetaSound",Number=(Major=1)))'
+    output = ""
+    if source:
+        formats = {"Mono":"MONO","Stereo":"STEREO","Quad":"QUAD",
+                   "5dot1":"FIVE_DOT_ONE","7dot1":"SEVEN_DOT_ONE"}
+        active = []
+        unsupported = []
+        for item in interfaces:
+            label=ms_fields(item)["Name"].strip('"')
+            if label.startswith("UE.OutputFormat."):
+                check(not output,label)
+                output=formats[label.split(".")[-1]]
+            elif label not in ("UE.Source","UE.Source.OneShot","UE.Attenuation"):
+                unsupported.append(item)
+                continue
+            active.append(item)
+        check(output and any(v.startswith('(Name="UE.Source",') for v in active),"UE.Source")
+        doc["Interfaces"]="("+",".join(active)+")"
+    result = ms_pack(dict(Metadata="(Version=(Number=(Minor=10)))",
+                          Interfaces=doc.get("Interfaces",'((Name="MetaSound",Number=(Major=1)))'),
+                          RootGraph=ms_pack(root), Dependencies="("+",".join(deps)+")"))
+    return dict(document=result, excluded_interfaces=unsupported, nodes=len(kept), edges=len(edges),
+                output=output, random_version=adapted)
+
+
+
+def data_fields(text):
+    return [[key, int(index or -1), val] for key,index,val in re.findall(
+        r"(?m)^   ([^\s=(][^=\r\n(]*?)(?:\((\d+)\))?=([^\r\n]+)",text)]
+
+
+def data_schema(name, obj, text, index):
+    variables = re.findall(r"(?m)^   NewVariables\(\d+\)=([^\r\n]+)",text)
+    check(variables,name)
+    cdo = u.get_default_object(obj.generated_class())
+    props = data_fields(shader_text(cdo,"defaults-"+str(index)))
+    keys = [re.search(r'VarName="([^"]+)"',v)[1] for v in variables]
+    fields = [p for p in props if p[0] in keys]
+    deps = sorted(set(re.findall(r"'/Game/[^.'\"]+", "\n".join(variables))))
+    report.append([name, msg("Schéma de données. Vérifier les valeurs par défaut", "Data schema. Check default values")])
+    if "LinkedTo=" in text:
+        report.append([name, msg("Fonctions et événements exclus", "Functions and events excluded"), "shader-%s.t3d" % index])
+    return dict(path=name,kind="Blueprint",schema=variables,keys=keys,props=fields,
+                deps=[d[1:] for d in deps if d[1:]!=name])
+
+
+def rebuild_data(row):
+    name = row["path"]
+    if "schema" in row:
+        folder,label=name.rsplit("/",1)
+        factory=u.BlueprintFactory()
+        factory.set_editor_property("parent_class",u.PrimaryDataAsset)
+        asset=check(u.AssetToolsHelpers.get_asset_tools().create_asset(label,folder,u.Blueprint,factory),name)
+        defaults={key:value for key,index,value in row["props"] if index<0}
+        values=[]
+        for key,var in zip(row["keys"],row["schema"]):
+            value=defaults.get(key,"")
+            if 'PinCategory="string"' in var and value.startswith('"'):
+                value=json.loads(value)
+            values.append(value)
+        check(helper().restore_members(asset,row["schema"],values),msg("Type de variable indisponible","Missing variable type"))
+        check(helper().compile_checked(asset),name)
+        obj=u.get_default_object(asset.generated_class())
+    else:
+        bp=check(assets.load_asset(row["parent"]),row["parent"])
+        asset=obj=check(helper().new_data_instance(bp,name),name)
+    for key,index,value in row["props"]:
+        if not helper().set_asset_field(obj,False,key,index,value):
+            report.append([name,key,msg("Valeur non restaurée","Value not restored")])
+    check(assets.save_loaded_asset(asset,False),name)
+
+
+def verify_data(row,obj,index):
+    name=row["path"]
+    if "schema" in row:
+        check(helper().compile_checked(obj),name)
+        text=shader_text(obj,"schema-"+str(index))
+        keys=re.findall(r'(?m)^   NewVariables\(\d+\)=.*?VarName="([^"]+)"',text)
+        check(keys==row["keys"],msg("Variables différentes","Variable mismatch"))
+        obj=u.get_default_object(obj.generated_class())
+    else:
+        check(obj.get_class().get_path_name().split(".")[0]==row["parent"],name)
+    found=comparable_fields(data_fields(shader_text(obj,"data-"+str(index))))
+    expected=comparable_fields(row["props"])
+    for key,value in expected.items():
+        if found.get(key)!=value:
+            report.append([name,key[0],str(key[1]),msg("Valeur à contrôler","Check value")])
+    if expected:
+        check(any(found.get(k)==v for k,v in expected.items()),msg("Aucune valeur confirmée","No confirmed values"))
+
+
+def rebuild_patch(row):
+    name=row["path"]
+    for dependency in row["deps"]:
+        check(assets.load_asset(dependency),dependency)
+    folder,label=name.rsplit("/",1)
+    source=row["kind"]=="MetaSoundSource"
+    obj=check(u.AssetToolsHelpers.get_asset_tools().create_asset(
+        label,folder,u.MetaSoundSource if source else u.MetaSoundPatch,
+        u.MetaSoundSourceFactory() if source else u.MetaSoundFactory()),name)
+    if source:
+        fmt=type(obj.get_editor_property("output_format"))
+        obj.set_editor_property("output_format",getattr(fmt,row["output"]))
+    check(helper().build_patch(obj,row["document"],row["nodes"],row["edges"]),
+          msg("Compilation MetaSound refusée. Voir import.log","MetaSound build failed. See import.log"))
+    check(assets.save_loaded_asset(obj,False),name)
+
+
+def effect_data(text):
+    stacks = {"EmitterUpdateScript":"EMITTER_UPDATE", "ParticleSpawnScript":"PARTICLE_SPAWN",
+              "ParticleUpdateScript":"PARTICLE_UPDATE", "EmitterSpawnScript":"EMITTER_SPAWN"}
+    emitters = []
+    for line in re.findall(r"(?m)^   EmitterHandles\(\d+\)=([^\r\n]+)",text):
+        label = re.search(r'Name="([^"]+)"',line)
+        ref = re.search(r"""NiagaraEmitter'"?([^.'"]+)""",line)
+        if not label or not ref or "bIsEnabled=False" in line:
+            continue
+        start = text.find('   Begin Object Name="'+ref[1]+'"')
+        end = text.find('\n   End Object',start)
+        if start<0 or end<0:
+            continue
+        body = text[start:end]
+        chain, outputs, scripts = {}, [], {}
+        for match in re.finditer(r'(?m)^ +Begin Object Name="(NiagaraNode\w+)"',body):
+            key = match[1]
+            node = body[match.end():body.find("End Object",match.end())]
+            prev = re.search(r'PinName="(?:Out|Source|InputMap)"[^\n]*?LinkedTo=\((\w+) ',node)
+            if prev:
+                chain[key] = prev[1]
+            stage = re.search(r'(?m)^ +ScriptType=(\w+)',node)
+            if stage and stage[1] in stacks and key.startswith("NiagaraNodeOutput"):
+                outputs.append((key,stacks[stage[1]]))
+            path = re.search(r"""FunctionScript=.*?'"?(/[^'"]+)""",node)
+            title = re.search(r'FunctionDisplayName="([^"]+)"',node)
+            if path and "EnabledState=Disabled" not in node:
+                scripts[key] = [path[1], title[1] if title else path[1].split(".")[-1]]
+        modules = []
+        for output, category in outputs:
+            seen, block = set(), []
+            while output in chain and output not in seen:
+                seen.add(output)
+                output = chain[output]
+                if output in scripts:
+                    block.append([category]+scripts[output])
+            for item in reversed(block):
+                if item not in modules:
+                    modules.append(item)
+        params = {}
+        for row in re.findall(r'(?m)^ +RapidIterationParameters=([^\r\n]+)',body):
+            data = re.search(r'ParameterData=\(([\d,]+)\)',row)
+            if not data:
+                continue
+            raw = bytes(map(int,data[1].split(",")))
+            for offset, module, field in re.findall(r'Offset=(\d+),Name="Constants\.[^.]+\.([^.]+)\.(Spawn Count|SpawnRate|Spawn Rate|Lifetime|Spawn Time)"',row):
+                if int(offset)+4<=len(raw):
+                    value = struct.unpack_from("<i" if field=="Spawn Count" else "<f",raw,int(offset))[0]
+                    if math.isfinite(value) and 0<=value<=10000:
+                        params.setdefault(module,{})[field] = value
+        material = re.search(r"""(?m)^ +Material=.*?'(/[^'"]+)'""", body)
+        emitters.append(dict(material=material[1] if material else "",label=label[1],modules=modules,values=params,
+                             sprite="Class=/Script/Niagara.NiagaraSpriteRendererProperties " in text[:start] and
+                                    'Begin Object Name="NiagaraSpriteRendererProperties_' in body))
+    return emitters
+
+def effect_plan(emitters):
+    selected=[]
+    for emitter in emitters:
+        if not emitter["sprite"]:
+            continue
+        names={path.split(".")[-1] for _,path,_ in emitter["modules"]}
+        if not {"InitializeParticle", "ParticleState"} <= names:
+            continue
+        if not any((path.endswith(".SpawnBurst_Instantaneous") and values.get(key,{}).get("Spawn Count",0)>0) or
+                   (path.endswith(".SpawnRate") and values.get(key,{}).get("SpawnRate",0)>0)
+                   for values in [emitter["values"]] for stage,path,key in emitter["modules"]):
+            continue
+        selected.append(emitter)
+    return selected
+
+
+def make_effect(row):
+    fx=u.FXConverterUtilitiesLibrary
+    name=row["path"]
+    folder,label=name.rsplit("/",1)
+    check(not assets.does_asset_exist(name),name)
+    system=check(u.AssetToolsHelpers.get_asset_tools().create_asset(label,folder,u.NiagaraSystem,
+                                                                   u.NiagaraSystemFactoryNew()), name)
+    ctx=check(fx.create_system_conversion_context(system),name)
+    try:
+        for entry in row["effect"]:
+            emitter=check(ctx.add_empty_emitter(entry["label"]),entry["label"])
+            kept=[]
+            for category,path,key in entry["modules"]:
+                if not path.startswith("/Niagara/Modules/") or not assets.does_asset_exist(path.split(".")[0]):
+                    report.append([name,entry["label"],msg("Module absent","Missing module"),path])
+                    continue
+                args=u.CreateScriptContextArgs(fx.create_asset_data(path))
+                mod=emitter.find_or_add_module_script(key,args,getattr(u.ScriptExecutionCategory,category))
+                if not mod:
+                    report.append([name,entry["label"],msg("Module exclu","Module skipped"),key])
+                    continue
+                kept.append(path.split(".")[-1])
+                for param,value in entry["values"].get(key,{}).items():
+                    val=fx.create_script_input_int(value) if param=="Spawn Count" else fx.create_script_input_float(value)
+                    if not mod.set_parameter(param,val):
+                        report.append([name,entry["label"],key,param,msg("Valeur par défaut","Default value")])
+            check({"InitializeParticle","ParticleState"} <= set(kept) and
+                  set(kept).intersection({"SpawnBurst_Instantaneous","SpawnRate"}),entry["label"])
+            renderer=u.NiagaraSpriteRendererProperties()
+            if entry["material"]:
+                material=u.load_asset(entry["material"])
+                if material:
+                    renderer.set_editor_property("material",material)
+                else:
+                    report.append([name,entry["label"],msg("Matériau par défaut","Default material"),entry["material"]])
+            emitter.add_renderer("SpriteRenderer",renderer)
+        ctx.finalize()
+    finally:
+        ctx.cleanup()
+    check(helper().compile_effect(system,len(row["effect"]),True),
+          msg("Compilation Niagara refusée","Niagara compilation failed"))
+    check(assets.save_loaded_asset(system,False),name)
+    return row
+
+
 def graph_archive(name, kind, text, index):
     archive = "shader-%s.t3d" % index
     deps = sorted(set(re.findall(r"'/Game/[^'\"\r\n.]+", text)))
@@ -1000,7 +1395,33 @@ def graph_archive(name, kind, text, index):
     else:
         details["waves"] = sorted(set(re.findall(r"SoundWave'(/Game/[^.'\"\r\n]+\.[^'\"\r\n]+)'", text)))
     manifest = "graph-%s.json" % index
+    if kind=="NiagaraSystem":
+        details["stacks"]=effect_data(text)
     write(manifest, details)
+    if kind=="NiagaraSystem":
+        plan=effect_plan(details["stacks"])
+        if plan:
+            kept={entry["label"] for entry in plan}
+            report.append([name,msg("Sprites uniquement. Vérifier les modules, courbes et valeurs dynamiques",
+                                    "Sprites only. Review modules, curves and dynamic values"),archive,manifest])
+            for label in details["emitters"]:
+                if label not in kept:
+                    report.append([name,label,msg("Émetteur écarté","Emitter skipped")])
+            return dict(path=name,kind=kind,effect=plan)
+    if kind in ("MetaSoundPatch","MetaSoundSource"):
+        report.append([name, kind, msg("Vérifier le traitement audio et les réglages","Check audio processing and settings"),archive,manifest])
+        try:
+            patch=patch_data(text,kind=="MetaSoundSource")
+        except Exception as exc:
+            if kind=="MetaSoundPatch" or not details["waves"]:
+                raise
+            report.append([name,str(exc)])
+        else:
+            for item in patch["excluded_interfaces"]:
+                report.append([name,msg("Interface non transférée","Interface excluded"),item])
+            if patch["random_version"]:
+                report.append([name,msg("Sélection aléatoire","Random Get"),"1.1 → 1.0"])
+            return dict(path=name,kind=kind,deps=details["references"],waves=details.get("waves",[]),**patch)
     if kind == "NiagaraParameterCollection":
         report.append([name, kind, msg("Collection liée au matériau. Vérifier les effets utilisateurs",
                                        "Material-linked collection. Check dependent effects"), archive, manifest])
@@ -1035,6 +1456,12 @@ def export(path, index):
         return dict(path=name, kind="Original")
     obj = check(assets.load_asset(name), name)
     kind = obj.get_class().get_name()
+    if os.getenv("PD_SHADER") and kind.endswith("_C") and isinstance(obj,u.PrimaryDataAsset):
+        parent=obj.get_class().get_path_name().split(".")[0]
+        props=[p for p in data_fields(shader_text(obj,index)) if p[0]!="NativeClass"]
+        check(props,name)
+        report.append([name,msg("Instance de données. Vérifier les références","Data instance. Check references")])
+        return dict(path=name,kind=kind,parent=parent,props=props,instance=True)
     if os.getenv("PD_SHADER") and kind in ("NiagaraScript", "NiagaraEmitter", "NiagaraSystem",
                                            "NiagaraParameterCollection", "MetaSoundSource", "MetaSoundPatch"):
         return graph_archive(name, kind, shader_text(obj, index), index)
@@ -1065,6 +1492,8 @@ def export(path, index):
     if kind == "Blueprint":
         if os.getenv("PD_SHADER") and not hasattr(u, "PDGraphLibrary"):
             text = shader_text(obj, index)
+            if "ParentClass=\"/Script/CoreUObject.Class'/Script/Engine.PrimaryDataAsset'\"" in text:
+                return data_schema(name,obj,text,index)
             if "BlueprintType=BPTYPE_FunctionLibrary" in text:
                 report.append([name, msg("Bibliothèque de fonctions. Tester les appels.",
                                          "Function library. Test calls.")])
@@ -1130,6 +1559,10 @@ def rebuild(row):
     name = row["path"]
     if row["kind"] == "Original":
         check(assets.load_asset(name), name)
+    elif "schema" in row or row.get("instance"):
+        rebuild_data(row)
+    elif row["kind"] == "MetaSoundPatch":
+        rebuild_patch(row)
     elif row["kind"] == "NiagaraParameterCollection":
         parent = check(assets.load_asset(row["deps"][0]), row["deps"][0])
         folder, label = name.rsplit("/", 1)
@@ -1138,6 +1571,16 @@ def rebuild(row):
         check(helper().fill_collection(obj, parent, row["namespace"], row["parameters"]), name)
         check(assets.save_loaded_asset(obj, False), name)
     elif row["kind"] == "MetaSoundSource":
+        if "document" in row:
+            try:
+                rebuild_patch(row)
+                return row
+            except Exception as exc:
+                if not row["waves"]:
+                    raise
+                report.append([name,msg("Graphe refusé","Graph rejected"),str(exc)])
+                row.pop("document")
+                row["cue"]="/Game/PD_Audio"+name[5:]
         folder, label = row["cue"].rsplit("/", 1)
         check(not assets.does_asset_exist(row["cue"]), row["cue"])
         cue = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
@@ -1198,8 +1641,24 @@ def rebuild(row):
         paint(row)
     elif row["kind"] == "World":
         check(levels.new_level(name), name)
-        for data in row["actors"]:
+        generated = None
+        for data in sorted(row["actors"], key=lambda a: "child_of" in a):
             try:
+                if "child_of" in data:
+                    if generated is None:
+                        generated={}
+                        for child in actors.get_all_level_actors():
+                            if child.get_parent_actor() and (actor_kind(child) in supported or actor_kind(child)=="Blueprint"):
+                                try:
+                                    child_key=actor_key(snapshot(child))
+                                    generated[child_key]=generated.get(child_key,0)+1
+                                except Exception as exc:
+                                    report.append([name,child.get_actor_label(),str(exc)])
+                    key=actor_key(data)
+                    if generated.get(key):
+                        generated[key]-=1
+                        continue
+                    report.append([name,data["label"],msg("Enfant recréé séparément","Child rebuilt separately")])
                 spawn(data, name)
             except Exception as exc:
                 report.append([name, data["label"], str(exc)])
@@ -1243,6 +1702,12 @@ def same_orientation(left, right):
     return abs(dot) >= math.cos(math.radians(0.001) / 2)
 
 
+def actor_key(actor):
+    if "child_of" in actor:
+        return actor["kind"], actor["child_of"], actor.get("blueprint","")
+    return actor["kind"], actor["label"]
+
+
 def scene_differences(expected, actual):
     def rounded(v):
         if isinstance(v, list):
@@ -1252,14 +1717,14 @@ def scene_differences(expected, actual):
         return round(v, 3) or 0 if isinstance(v, float) else v
     pool = {}
     for actor in actual:
-        pool.setdefault((actor["kind"], actor["label"]), []).append(actor)
+        pool.setdefault(actor_key(actor), []).append(actor)
     for actor in expected:
-        candidates = pool.get((actor["kind"], actor["label"]), [])
+        candidates = pool.get(actor_key(actor), [])
         if not candidates:
             yield actor["label"], msg("Acteur absent", "Missing actor")
             continue
         def diff(other):
-            return [k for k in sorted(set(actor) | set(other)) if
+            return [k for k in sorted(set(actor) | set(other)) if not (k=="label" and "child_of" in actor) and
                     (not same_orientation(actor[k], other[k]) if k == "rotation"
                      else rounded(actor.get(k)) != rounded(other.get(k)))]
         best = min(candidates, key=lambda a: len(diff(a)))
@@ -1267,13 +1732,29 @@ def scene_differences(expected, actual):
         fields = diff(best)
         if fields:
             yield actor["label"], msg("Écarts", "Differences") + " · " + ", ".join(fields)
-    for (_, label), unmatched in pool.items():
-        for _ in unmatched:
-            yield label, msg("Acteur supplémentaire", "Extra actor")
+    for unmatched in pool.values():
+        for extra in unmatched:
+            yield extra["label"], msg("Acteur supplémentaire", "Extra actor")
 
 
 def verify(row):
     name = row["path"]
+    if row["kind"]=="NiagaraSystem":
+        system=check(assets.load_asset(name),name)
+        check(helper().compile_effect(system,len(row["effect"]),False),name)
+        data=shader_text(system,"system-"+str(i))
+        names=re.findall(r'(?m)^   EmitterHandles\(\d+\)=.*?\bName="([^"]+)"',data)
+        check(names==[x["label"] for x in row["effect"]],msg("Émetteurs différents","Emitter mismatch"))
+        return name
+    if row["kind"] in ("MetaSoundPatch","MetaSoundSource") and "document" in row:
+        for dep in row["deps"]:
+            check(assets.load_asset(dep),dep)
+        patch=check(assets.load_asset(name),name)
+        if row.get("output"):
+            fmt=patch.get_editor_property("output_format")
+            check(fmt==getattr(type(fmt),row["output"]),name)
+        check(helper().build_patch(patch,"",row["nodes"],row["edges"]),name)
+        return name
     if row["kind"] == "MetaSoundSource":
         cue = check(assets.load_asset(row["cue"]), row["cue"])
         check(helper().wave_selector(cue, row["waves"], True), row["cue"])
@@ -1341,7 +1822,9 @@ def verify(row):
                       msg("Champs de structure différents", "Struct field mismatch"))
                 if actual["entries"] != row["entries"]:
                     report.append([name, msg("Valeurs ou métadonnées à vérifier", "Check defaults or metadata")])
-        if row["kind"] == "Blueprint":
+        if "schema" in row or row.get("instance"):
+            verify_data(row,obj,i)
+        elif row["kind"] == "Blueprint":
             check_blueprint(obj, row)
         if row["kind"] == "MaterialInstanceConstant":
             check(obj.get_editor_property("parent").get_path_name().split(".")[0] == row["parent"], name)
@@ -1376,16 +1859,41 @@ if stage == "export":
     originals = compatible_packages(rows)
 else:
     rows = read("export.json" if stage == "import" else "import.json")
+    if stage=="effects":
+        rows=read("effects-request.json")
+    if stage=="levels":
+        rows=read("levels-request.json")
+    if stage in ("logic","verify") and os.path.exists(file("levels.json")):
+        rows.extend(read("levels.json"))
+    if stage=="verify" and os.path.exists(file("effects.json")):
+        rows.extend(read("effects.json"))
     if stage == "verify" and os.path.exists(file("logic.json")):
         updates = {x["path"]: x for x in read("logic.json")}
         rows = [updates.get(x["path"], x) for x in rows]
-    rows.sort(key=lambda row: {"Original": -1, "Texture2D": 0, "Material": 1, "MaterialInstanceConstant": 2, "StaticMesh": 3, "Blueprint": 4, "World": 5, "LevelSequence": 6}.get(row["kind"], 1))
+    def stage_order(row):
+        if stage in ("levels","logic") and row.get("uses_fx"):
+            return -2
+        return {"Original": -1, "Texture2D": 0, "Material": 1, "MaterialInstanceConstant": 2,
+                "StaticMesh": 3, "Blueprint": 4, "World": 5, "LevelSequence": 6}.get(row["kind"], 1)
+    rows.sort(key=stage_order)
 if stage == "import":
+    effects=[r for r in rows if r.get("effect")]
+    if effects:
+        write("effects-request.json",effects)
+        rows=[r for r in rows if not r.get("effect")]
+        def needs_effects(r):
+            return r.get("uses_fx") or r.get("children") or r["kind"] in ("World","LevelSequence")
+        deferred=[r for r in rows if needs_effects(r)]
+        if deferred:
+            write("levels-request.json",deferred)
+            rows=[r for r in rows if not needs_effects(r)]
     rows = shader_order(rows)
 for i, item in enumerate(rows):
     try:
         if stage == "export":
             result.append(export(item, i))
+        elif stage=="effects":
+            result.append(make_effect(item))
         elif stage == "logic":
             if item.get("logic"):
                 bp = check(assets.load_asset(item["path"]), item["path"])
@@ -1396,7 +1904,7 @@ for i, item in enumerate(rows):
                                                  "Compiled graphs. Functions transferred"),
                                str(len(item["functions"])//3)])
         else:
-            entry = rebuild(item) if stage == "import" else verify(item)
+            entry = rebuild(item) if stage in ("import","levels") else verify(item)
             if entry is not None:
                 result.append(entry)
     except Exception as error:
@@ -1406,7 +1914,7 @@ for i, item in enumerate(rows):
         u.log_warning(traceback.format_exc())
 if stage == "import":
     finish_sound_classes(result)
-if stage == "import" and any(r.get("logic") for r in result):
+if stage in ("import","levels") and any(r.get("logic") for r in result):
     write("logic-request.json", True)
 write(stage + "-issues.json", report)
 write(stage + ".json", result)

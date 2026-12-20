@@ -1,8 +1,16 @@
 # Project Downgrader
 
-**Français** · [English](README.en.md) · [Notes de version](README.md#français) · Windows x64 · Unreal Engine 5 · 0.12.0-beta.2
+**Français** · [English](README.en.md) · [Notes de version](README.md#français) · Windows x64 · Unreal Engine 5 · 0.13.0-beta.3
 
 Project Downgrader reconstruit une scène et certains Blueprints Actor dans une version antérieure d’Unreal Engine. L’application crée un projet distinct, relance l’éditeur cible et vérifie les fichiers relus sur disque. Elle laisse les originaux en place.
+
+### Notes de version 0.13.0-beta.3
+
+**Bêta de récupération sélective vers Unreal Engine 5.1.** Les fonctions ci-dessous nécessitent le module natif correspondant au moteur cible. Sauvegarder le projet, fermer les éditeurs et tester hors production. La compilation et le rechargement ne garantissent pas la fidélité visuelle ou sonore.
+
+- **Blueprints** — La passerelle texte reconstruit des schémas de données, des instances de classes dérivées de PrimaryDataAsset et des composants enfants, Niagara et Text3D compatibles. Les classes de données ne récupèrent pas leurs fonctions. Les graphes dépendant de macros, de fonctions absentes ou de modules tiers peuvent échouer. Le rapport associe les messages du compilateur aux Blueprints identifiés. Text3D est activé dans les copies si le projet le demande et que les deux installations prises en charge le proposent. Contrôler les polices, l’alignement et les styles.
+- **Niagara** — Pour certaines piles de sprites, le logiciel suit les liaisons de modules, restitue des paramètres de génération et de durée de vie puis compile le système. Cette étape utilise le module CascadeToNiagaraConverter fourni avec UE 5.1 et le rendu hors écran. Elle nécessite une machine capable de lancer l’éditeur avec son moteur de rendu. Contrôler les émetteurs omis, les matériaux, les entrées dynamiques, les courbes et le résultat animé. Les émetteurs autonomes et scripts personnalisés restent archivés.
+- **MetaSounds** — Pour les patches et sources à page unique compatibles, le logiciel transfère les variables, reconnecte les entrées et les nœuds de redirection et adapte les valeurs par défaut. UE 5.1 construit le graphe avant sauvegarde et après réouverture. Le bilan signale les interfaces exclues et le passage éventuel de Random Get 1.1 à 1.0. Vérifier à l’écoute le routage, la spatialisation, les déclencheurs et le mixage. Si la reconstruction échoue, un Sound Cue de secours peut permettre d’écouter les échantillons.
 
 ### Notes de version 0.12.0-beta.2
 
@@ -10,8 +18,8 @@ Si Unreal signale au démarrage que son cache ne possède aucun emplacement acce
 
 Avec le module UE 5.1 correspondant et une source utilisant la passerelle texte, le logiciel traite aussi certains Blueprints dérivés de `StaticMeshActor`. Il contrôle le maillage hérité, les matériaux réaffectés, les composants compatibles et la compilation des graphes. Vérifier les branches écartées, les acteurs enfants et les effets en jeu.
 
-- **Niagara** — Les collections liées à une collection de paramètres de matériaux peuvent retrouver les scalaires et couleurs identifiés, y compris les valeurs supplémentaires dont le type est connu. La relecture compare le lien, le préfixe, les noms, les types et les valeurs. Les systèmes, émetteurs et scripts restent à reconstruire.
-- **MetaSounds** — Pour les sources ayant de 1 à 32 références directes à des Sound Waves disponibles, un Sound Cue distinct est tenté dans `/Game/PD_Audio`. Il sert à écouter les échantillons, sans recréer mixage, modulation ou déclencheurs. Le premier son est la branche par défaut. Le paramètre entier `SampleIndex` sélectionne les suivants à partir de 0. Le MetaSound reste classé en échec.
+- **Niagara** — Les collections liées à une collection de paramètres de matériaux peuvent retrouver les scalaires et couleurs identifiés, y compris les valeurs supplémentaires dont le type est connu. La relecture compare le lien, le préfixe, les noms, les types et les valeurs. Pour les systèmes de sprites, voir la version 0.13 ci-dessus.
+- **MetaSounds** — Pour les sources non reconstruites ayant de 1 à 32 références directes à des Sound Waves disponibles, un Sound Cue distinct est tenté dans `/Game/PD_Audio`. Il sert à écouter les échantillons, sans recréer mixage, modulation ou déclencheurs. Le premier son est la branche par défaut. Le paramètre entier `SampleIndex` sélectionne les suivants à partir de 0. Le MetaSound reste classé en échec.
 - **Archives locales** — Dans `Transit`, chaque fichier `graph-N.json` indique le chemin source, les références détectées, les noms des émetteurs ou les échantillons trouvés. Le fichier `shader-N.t3d` conserve le texte exporté. Ces données peuvent être volumineuses et confidentielles. Les garder avec la copie de travail.
 
 ### Notes de version 0.11.0-beta.1
@@ -103,3 +111,9 @@ dotnet bin/Release/net8.0-windows/Downgrader.dll "D:\Project\Project.uproject" 5
 ### Audit hors ligne des plugins
 
 `Downgrader.exe --audit Project.uproject rapport-neuf.txt fr` recherche les références ASCII aux modules des plugins locaux dans les 512 premiers Kio des cartes et assets de Content. L’éditeur ne démarre pas. Une liste vide ne prouve pas la compatibilité.
+
+### Comparer deux essais et libérer de l’espace
+
+Depuis le dépôt, exécuter `python tests/compare_runs.py ancien/PD_... nouveau/PD_...` sur deux sorties du même inventaire. Le test signale les fichiers qui ne se rechargent plus, les fonctions Blueprint compilées disparues et la perte des graphes d’événements ou de construction. Il ne compare ni le comportement des nœuds ni le rendu.
+
+Après fermeture des éditeurs et validation de la copie, le dossier temporaire `Snapshot` peut être supprimé si le projet source est conservé. Garder `Recovered`, `Porting`, les rapports et `Transit` pour les fichiers de réimportation, les journaux et les archives des graphes. Vérifier les modifications locales avant de supprimer une conversion antérieure.
