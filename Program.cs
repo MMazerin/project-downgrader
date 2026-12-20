@@ -37,6 +37,7 @@ class Dashboard : Form
     public Dashboard()
     {
         Text="Project Downgrader   /   0.2.0 Alpha";
+        Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font=new Font("Segoe UI",10);
         BackColor=Color.FromArgb(22,28,37);
         ForeColor=Color.WhiteSmoke;
@@ -88,7 +89,7 @@ class Dashboard : Form
             Place(new Label(),195,y,569,29,detail,translation);
         }
         Row(296,mint,"Reconstruction","Rebuilt","Décors statiques, positions et couleurs de base unies","Static meshes, transforms and solid base colors");
-        Row(329,amber,"Expérimental","Experimental","Textures, sons et décors Aximmetry / Pixotope","Textures, audio and Aximmetry / Pixotope sets");
+        Row(329,amber,"Expérimental","Experimental","Textures, sons et décors de plateau virtuel","Textures, audio and virtual production sets");
         Row(362,Color.LightSteelBlue,"À reprendre","Manual work","Blueprints, shaders complexes, code, plugins et réglages plateau","Blueprints, complex shaders, code, plugins and broadcast settings");
         ButtonAt(start,30,407,216,"Reconstruire une copie","Rebuild a copy",async (_,_)=>await Launch());
         start.BackColor=mint;
@@ -136,13 +137,13 @@ class Dashboard : Form
         {
             var engines=Engine.Scan();
             var source=Migration.Source(project.Text,engines);
-            state.Text=$"{source.Family} {source.Version}   →   {T("Cible","Target")}";
+            state.Text=$"UE {source.Version}   →   {T("Cible","Target")}";
             foreach(var e in engines.Where(source.CanTarget)) target.Items.Add(e);
             if(target.Items.Count==0) throw new Exception(T("Aucun moteur antérieur compatible.","No compatible older engine."));
             if(previous!=null && target.Items.Contains(previous)) target.SelectedItem=previous;
             else if(source.Family!="Epic" || ((Engine)target.Items[0]).Family=="Epic") target.SelectedIndex=0;
             start.Enabled=true;
-            journal.AppendText(Environment.NewLine+T("Source","Source")+" · "+source.Id);
+            journal.AppendText(Environment.NewLine+"Source · "+source);
         }
         catch(Exception ex){journal.Text=ex.Message;}
     }

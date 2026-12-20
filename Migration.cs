@@ -13,7 +13,13 @@ static class Language
 
 record Engine(Version Version, string Exe, string Id, string Family)
 {
-    public override string ToString() => Family=="Epic" ? $"Unreal Engine {Version}" : $"{Id}  ·  UE {Version}";
+    public override string ToString()
+    {
+        if(Family=="Epic") return $"Unreal Engine {Version}";
+        // Keep the registered association intact for Unreal. Display the release number only.
+        var release=System.Text.RegularExpressions.Regex.Matches(Id,@"\d+(?:\.\d+)+").LastOrDefault()?.Value;
+        return $"Studio {release}  ·  UE {Version}";
+    }
     public bool CanTarget(Engine target) => target.Version.Minor < Version.Minor &&
         (Family == "Epic" || target.Family == Family);
 
@@ -58,13 +64,14 @@ static class Migration
         string id=data.TryGetProperty("EngineAssociation",out var a)?a.GetString():"";
         if(Version.TryParse(id,out var numeric)) id=numeric.ToString(2);
         var source=engines.FirstOrDefault(e=>string.Equals(e.Id,id,StringComparison.OrdinalIgnoreCase))
-            ?? throw new Exception(T("Moteur non identifié ou absent","Unknown or missing engine")+" · "+id);
+            ?? throw new Exception(T("Moteur non identifié ou absent","Unknown or missing engine"));
         if(data.TryGetProperty("Plugins",out var plugins))
             foreach(var p in plugins.EnumerateArray())
                 if(p.TryGetProperty("Name",out var n) && (!p.TryGetProperty("Enabled",out var active)||active.GetBoolean()))
                     foreach(var family in new[]{"Pixotope","Aximmetry"})
                         if(n.GetString()!.Contains(family,StringComparison.OrdinalIgnoreCase) && source.Family!=family)
-                            throw new Exception(T("Association du moteur incohérente avec ","Engine association conflicts with ")+family);
+                            throw new Exception(T("Le moteur associé ne correspond pas aux plugins de plateau.",
+                                                  "The selected engine does not match the broadcast plugins."));
         return source;
     }
 

@@ -3,6 +3,7 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationIcon Condition="Exists('MM.ico')">MM.ico</ApplicationIcon>
     <ImplicitUsings>enable</ImplicitUsings>
     <Version>0.2.0</Version>
     <DefaultItemExcludes>$(DefaultItemExcludes);lab/**;dist/**</DefaultItemExcludes>
