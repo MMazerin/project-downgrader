@@ -1,7 +1,7 @@
 # Project Downgrader
 
 **0.9.0 · Windows x64 · Unreal Engine 5**
-[Français](#français) · [English](#english) · [Compilation / Build](#compilation--build)
+[Guide complet en français](README.fr.md) · [Full English guide](README.en.md) · [Compilation / Build](#compilation--build)
 
 ## Français
 
