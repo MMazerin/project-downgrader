@@ -1,4 +1,12 @@
 #include "PDGraphLibrary.h"
+#include "Materials/Material.h"
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+#include "Materials/MaterialInstanceConstant.h"
+#include "StaticParameterSet.h"
+#endif
+#include "Materials/MaterialExpression.h"
+#include "Materials/MaterialFunction.h"
+#include "UObject/UnrealType.h"
 #include "EdGraphUtilities.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
@@ -16,6 +24,56 @@
 #include "HAL/FileManager.h"
 
 IMPLEMENT_MODULE(FDefaultModuleImpl, PDGraph)
+
+bool UPDGraphLibrary::SetShaderField(UObject* Target, bool EditorData, const FString& Field, int32 Index, const FString& Value)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    if (!IsValid(Target) || Index < -1 || Index > 4096) return false;
+    if (UMaterialInstanceConstant* Instance = Cast<UMaterialInstanceConstant>(Target))
+    {
+        if (Field != TEXT("StaticParametersRuntime") || Index != -1) return false;
+        FStaticParameterSet Parameters;
+        if (!Value.StartsWith(TEXT("(StaticSwitchParameters=")) || Value.Contains(TEXT("MaterialLayers"))) return false;
+        UScriptStruct* Type = FStaticParameterSetEditorOnlyData::StaticStruct();
+        if (!Type->ImportText(*Value, &Parameters.EditorOnly, Target, PPF_None, GLog, FString(TEXT("StaticParameters"))) ||
+            !Parameters.EditorOnly.StaticSwitchParameters.Num()) return false;
+        // Layer stacks are not restored. UE indexes them during the permutation update.
+        for (const FStaticSwitchParameter& Switch : Parameters.EditorOnly.StaticSwitchParameters)
+            if (Switch.ParameterInfo.Association != EMaterialParameterAssociation::GlobalParameter ||
+                Switch.ParameterInfo.Index != INDEX_NONE) return false;
+        Instance->UpdateStaticPermutation(Parameters);
+        return true;
+    }
+    if (UMaterial* M = Cast<UMaterial>(Target))
+    {
+        if (EditorData) Target = M->GetEditorOnlyData();
+    }
+    else if (!Target->IsA<UMaterialExpression>() && !Target->IsA<UMaterialFunction>()) return false;
+    if (!Target || Field == TEXT("ExpressionCollection") || Field == TEXT("EditorOnlyData") ||
+        Field == TEXT("Material") || Field == TEXT("Function") || Field == TEXT("GraphNode")) return false;
+    FProperty* P = Target->GetClass()->FindPropertyByName(FName(*Field));
+    if (!P || P->HasAnyPropertyFlags(CPF_Transient | CPF_Deprecated)) return false;
+    void* Address = P->ContainerPtrToValuePtr<void>(Target);
+    if (Index >= 0 && P->ArrayDim > 1)
+    {
+        if (Index >= P->ArrayDim) return false;
+        Address = P->ContainerPtrToValuePtr<void>(Target, Index);
+    }
+    else if (Index >= 0)
+    {
+        FArrayProperty* Array = CastField<FArrayProperty>(P);
+        if (!Array) return false;
+        FScriptArrayHelper Helper(Array, Address);
+        Helper.ExpandForIndex(Index);
+        Address = Helper.GetRawPtr(Index);
+        P = Array->Inner;
+    }
+    const TCHAR* End = P->ImportText_Direct(*Value, Address, Target, PPF_None);
+    return End && !*End;
+#else
+    return false;
+#endif
+}
 
 int32 UPDGraphLibrary::SavedMinor(const FString& Filename)
 {

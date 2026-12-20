@@ -37,7 +37,13 @@ foreach($version in $Targets){
     $report=if ($lang -eq 'fr') {'Rapport.txt'} else {'Report.txt'}
     $details=Get-Content "$transit/../$report" -Raw
     $count=if($withGraphs){6}else{4}
-    if (!$details.Contains('/Game/Looks/PaintInstance') -or !$details.Contains('MP_ROUGHNESS') -or
+    $paint=Get-Content "$transit/export.json" -Raw | ConvertFrom-Json | Where-Object path -eq '/Game/Looks/Paint'
+    if($paint.shader){
+        if(!($paint.shader.fields | Where-Object {$_[1] -eq 'Roughness' -and $_[3] -match 'MaterialExpressionScalarParameter'})){
+            throw "Missing Roughness pin UE $version"
+        }
+    } elseif(!$details.Contains('MP_ROUGHNESS')){throw "Missing roughness UE $version"}
+    if (!$details.Contains('/Game/Looks/PaintInstance') -or
         !$details.Contains('/Game/Looks/Paint') -or !$details.Contains("$count/$count")) {throw "Rapport UE $version"}
     if ((Get-Content "$transit/verify-issues.json" -Raw).Trim() -ne '[]') {throw "Relecture UE $version"}
     $scene=(Get-Content "$transit/export.json" -Raw | ConvertFrom-Json) | Where-Object path -eq '/Game/Maps/Studio'

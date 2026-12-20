@@ -17,6 +17,127 @@ def msg(fr, en):
     return en if os.environ.get("PD_LANG") == "en" else fr
 
 
+def shader_text(obj, suffix):
+    task = u.AssetExportTask()
+    task.object = obj
+    task.filename = file("shader-" + str(suffix) + ".t3d")
+    task.automated = True
+    task.prompt = False
+    task.exporter = u.ObjectExporterT3D()
+    check(u.Exporter.run_asset_export_task(task), obj.get_name())
+    with open(task.filename, "rb") as stream:
+        raw = stream.read()
+    return raw.decode("utf-16" if raw.startswith(b"\xff\xfe") else "utf-8-sig")
+
+
+def parse_shader(text):
+    nodes, fields, stack = {}, [], []
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("Begin Object "):
+            key = re.search(r'Name="([^"]+)"', s)
+            stack.append(key.group(1) if key else "")
+            cls = re.search(r"Class=/Script/Engine\.(MaterialExpression\w+)\b", s)
+            if len(stack) == 2 and cls and cls[1] != "MaterialExpressionComment":
+                nodes[stack[-1]] = cls[1]
+        elif s == "End Object":
+            if stack:
+                stack.pop()
+        elif len(stack) in (1, 2):
+            target = "" if len(stack) == 1 else stack[-1]
+            if target.endswith("EditorOnlyData"):
+                target = "@"
+            if target not in ("", "@") and target not in nodes:
+                continue
+            match = re.fullmatch(r"(\w+)(?:\((\d+)\))?=(.*)", s)
+            if not match:
+                continue
+            key, index, value = match.groups()
+            if key in ("ExpressionCollection", "EditorOnlyData", "Material", "Function",
+                       "GraphNode", "ThumbnailInfo", "AssetImportData", "LightingGuid",
+                       "StateId", "ParameterOverviewExpansion", "CachedExpressionData"):
+                continue
+            if target in nodes or "Expression=" in value or key in (
+                    "BlendMode", "ShadingModel", "ShadingModels", "TwoSided", "MaterialDomain",
+                    "OpacityMaskClipValue", "bUseMaterialAttributes", "bTangentSpaceNormal",
+                    "TranslucencyLightingMode", "StaticParametersRuntime", "StaticParameters", "bIsSky",
+                    "bDisableDepthTest", "bExposeToLibrary", "DitheredLODTransition"):
+                fields.append([target, key, int(index or -1), value])
+    return dict(nodes=nodes, fields=fields)
+
+
+def shader_order(rows):
+    by_name = {r["path"]: r for r in rows}
+    ordered, seen = [], set()
+    def visit(row):
+        if row["path"] in seen:
+            return
+        seen.add(row["path"])
+        for dep in row.get("deps", []) + [row.get("parent")]:
+            if dep in by_name:
+                visit(by_name[dep])
+        ordered.append(row)
+    for row in rows:
+        visit(row)
+    return ordered
+
+
+def switch_values(text):
+    # Unreal omits default False fields. Retain the parameter ID for layered materials.
+    result = []
+    for entry in re.split(r"\),\((?=Value=|ParameterInfo=)", text or ""):
+        key = re.search(r'ParameterInfo=\(Name="([^"]+)"', entry)
+        if key:
+            guid = re.search(r"ExpressionGUID=([a-fA-F0-9]+)", entry)
+            result.append((key[1], guid[1] if guid else "", "Value=True" in entry, "bOverride=True" in entry))
+    return sorted(result)
+
+
+def restore_shader(row):
+    name = row["path"]
+    folder, label = name.rsplit("/", 1)
+    fn = row["kind"] == "MaterialFunction"
+    edit = u.MaterialEditingLibrary
+    obj = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
+        label, folder, getattr(u, row["kind"]),
+        u.MaterialFunctionFactoryNew() if fn else u.MaterialFactoryNew()), name)
+    if fn:
+        edit.delete_all_material_expressions_in_function(obj)
+    make = edit.create_material_expression_in_function if fn else edit.create_material_expression
+    nodes = {}
+    for key, cls in row["shader"]["nodes"].items():
+        # UE 5.1 UpdateDynamicParameterProperties asserts Material != nullptr
+        # when the editor creates this expression inside a function.
+        if fn and cls == "MaterialExpressionDynamicParameter":
+            report.append([name, key, msg("Paramètre dynamique ignoré dans la fonction UE 5.1",
+                                         "Skipped dynamic parameter in UE 5.1 function")])
+            continue
+        typ = getattr(u, cls, None)
+        if typ and issubclass(typ, u.MaterialExpression):
+            nodes[key] = make(obj, typ, 0, 0)
+        if not nodes.get(key):
+            report.append([name, key, msg("Nœud indisponible", "Unavailable node")])
+    for target, key, index, value in row["shader"]["fields"]:
+        owner = obj if target in ("", "@") else nodes.get(target)
+        if not owner:
+            continue
+        def remap(m):
+            node = nodes.get(m[1])
+            return "'" + node.get_path_name() + "'" if node else m[0]
+        value = re.sub(r"""'[^'/]*:(MaterialExpression\w+)"?'""", remap, value)
+        # UE 5.1 imports top-level FName properties literally, including quotes.
+        if key in ("ParameterName", "InputName", "OutputName", "Group", "RerouteName") and value.startswith('"') and value.endswith('"'):
+            value = value[1:-1]
+        if not u.PDGraphLibrary.set_shader_field(owner, target == "@", key, index, value):
+            report.append([name, target, key, msg("Propriété non transférée", "Field not transferred")])
+    if fn:
+        edit.update_material_function(obj)
+    else:
+        edit.recompile_material(obj)
+    check(assets.save_loaded_asset(obj, False), name)
+    row["aliases"] = {v.get_name(): k for k, v in nodes.items() if v}
+
+
 def material_inputs(mat):
     result = {}
     for prop in ("MP_BASE_COLOR", "MP_METALLIC", "MP_SPECULAR", "MP_ROUGHNESS",
@@ -340,12 +461,23 @@ def export(path, index):
         return dict(path=name, kind=kind, animation=data)
     if kind == "Blueprint":
         return blueprint_data(obj, name)
+    if os.getenv("PD_SHADER") and kind in ("Material", "MaterialFunction"):
+        text = shader_text(obj, index)
+        shader = parse_shader(text)
+        check(shader["nodes"], msg("Graphe vide", "Empty graph"))
+        deps = sorted(set(re.findall(r"MaterialFunction'(/Game/[^.']+)\.", text)))
+        report.append([name, msg("Graphe transféré sans validation du rendu", "Graph transferred without render validation")])
+        return dict(path=name, kind=kind, shader=shader, deps=deps)
     if kind == "MaterialInstanceConstant":
         parent = check(obj.get_editor_property("parent"), name)
         values = parameters(obj)
         report.append([name, msg("Paramètres transférés · ", "Parameters transferred · ") +
                        str(sum(map(len, values.values()))), msg("Vérifier les commutateurs statiques", "Check static switches")])
-        return dict(path=name, kind=kind, parent=parent.get_path_name().split(".")[0], values=values)
+        switches = None
+        if os.getenv("PD_SHADER"):
+            switches = next((v for _, k, _, v in parse_shader(shader_text(obj, index))["fields"]
+                             if k == "StaticParametersRuntime"), None)
+        return dict(path=name, kind=kind, parent=parent.get_path_name().split(".")[0], values=values, switches=switches)
     if kind == "Material":
         inputs = material_inputs(obj)
         report.append([name, msg("Entrées directes reprises · ", "Direct inputs transferred · ") + ", ".join(inputs) + msg(" · vérifier les autres canaux", " · check other channels")])
@@ -379,11 +511,20 @@ def rebuild(row):
     elif row["kind"] == "Blueprint":
         rebuild_blueprint(row)
     elif row["kind"] == "MaterialInstanceConstant":
+        if (row["parent"] == "/InterchangeAssets/Materials/FBXLegacyPhongSurfaceMaterial"
+                and not assets.does_asset_exist(row["parent"])
+                and u.load_asset("/Interchange/Materials/PhongSurfaceMaterial")):
+            row["parent"] = "/Interchange/Materials/PhongSurfaceMaterial"
+            report.append([name, msg("Parent Phong substitué. Contrôler les couleurs et la réfraction.",
+                                     "Substituted Phong parent. Check colors and refraction.")])
         parent = check(assets.load_asset(row["parent"]), row["parent"])
         folder, label = name.rsplit("/", 1)
         instance = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
             label, folder, u.MaterialInstanceConstant, u.MaterialInstanceConstantFactoryNew()), name)
         u.MaterialEditingLibrary.set_material_instance_parent(instance, parent)
+        if row.get("switches") and not u.PDGraphLibrary.set_shader_field(
+                instance, False, "StaticParametersRuntime", -1, row["switches"]):
+            report.append([name, msg("Commutateurs refusés", "Static switches rejected")])
         for kind, entries in row["values"].items():
             setter = getattr(u.MaterialEditingLibrary, "set_material_instance_" + kind + "_parameter_value")
             for key, value in entries.items():
@@ -396,6 +537,8 @@ def rebuild(row):
                 if value is None or parameters(instance).get(kind, {}).get(key) != entries[key]:
                     report.append([name, key, msg("Paramètre refusé", "Parameter rejected")])
         check(assets.save_loaded_asset(instance, False), name)
+    elif "shader" in row:
+        restore_shader(row)
     elif row["kind"] == "Material":
         paint(row)
     elif row["kind"] == "World":
@@ -461,8 +604,25 @@ def verify(row):
             check_blueprint(obj, row)
         if row["kind"] == "MaterialInstanceConstant":
             check(obj.get_editor_property("parent").get_path_name().split(".")[0] == row["parent"], name)
+            if row.get("switches"):
+                current = parse_shader(shader_text(obj, "instance-" + str(i)))
+                actual = next((v for _, k, _, v in current["fields"] if k in ("StaticParametersRuntime", "StaticParameters") and "StaticSwitchParameters=" in v), None)
+                expected = switch_values(row["switches"])
+                if not expected or expected != switch_values(actual):
+                    report.append([name, msg("Commutateurs différents ou illisibles", "Static switches differ or unreadable")])
             check(parameters(obj) == row["values"], msg("Paramètres différents", "Parameter mismatch"))
-        if row["kind"] == "Material":
+        if "shader" in row:
+            current = parse_shader(shader_text(obj, "check-" + str(i)))
+            aliases = row["aliases"]
+            def edges(graph, mapping):
+                return sorted((mapping.get(owner, owner), key, index, mapping.get(node, node))
+                              for owner, key, index, value in graph["fields"]
+                              for node in re.findall(r""":(MaterialExpression\w+)"?'""", value))
+            if {aliases.get(k, k): v for k, v in current["nodes"].items()} != row["shader"]["nodes"]:
+                report.append([name, msg("Nœuds différents", "Node mismatch")])
+            if edges(current, aliases) != edges(row["shader"], {}):
+                report.append([name, msg("Connexions différentes", "Connection mismatch")])
+        elif row["kind"] == "Material":
             check(material_inputs(obj) == row["inputs"], msg("Entrées différentes", "Material inputs differ"))
         if row["kind"] == "StaticMesh" and slots(obj) != row["slots"]:
             report.append([name, msg("Affectations de matériaux différentes", "Material assignments differ")])
@@ -476,6 +636,8 @@ if stage == "export":
 else:
     rows = read("export.json" if stage == "import" else "import.json")
     rows.sort(key=lambda row: {"Original": -1, "Texture2D": 0, "Material": 1, "MaterialInstanceConstant": 2, "StaticMesh": 3, "Blueprint": 4, "World": 5, "LevelSequence": 6}.get(row["kind"], 1))
+if stage == "import":
+    rows = shader_order(rows)
 for i, item in enumerate(rows):
     try:
         if stage == "export":

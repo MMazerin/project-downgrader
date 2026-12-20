@@ -1,6 +1,6 @@
 # Project Downgrader
 
-**Windows x64 · UE 5 · English / Français · 0.6.1**
+**Windows x64 · UE 5 · English / Français · 0.7.0**
 
 Recover a scene and simple Actor Blueprints from a newer Unreal Engine project in an older editor. Project Downgrader creates a separate project, rebuilds supported content, then restarts the target editor to check what actually loads. It leaves the original files in place.
 
@@ -21,7 +21,9 @@ Recover a scene and simple Actor Blueprints from a newer Unreal Engine project i
 | Static meshes and simple levels | FBX geometry and loaded StaticMeshActor labels, mesh references and world transforms |
 | Actor Blueprints | Direct children of Actor, event pages, local macro graphs, construction script, simple functions, primitive variables, scene and static mesh components. Requires matching native helpers at both ends. |
 | Lights and cameras | Point, spot, rectangular and directional lights with selected properties. CameraActor field of view and aspect ratio. |
-| Materials | Direct scalar and RGB constants, scalar and vector parameters, basic texture samples. Mesh slots and overrides by index. Material instances transfer their parent and attempt scalar, vector and texture overrides. Check static switches, layers and nested instances manually. |
+| Materials | With the matching Epic UE 5.1 helper, rebuilds material and function expressions from Unreal text exports, restores dependencies before consumers and compares node types and connections after reload. Other targets use supported direct inputs. Mesh slots and overrides are transferred by index. |
+| Material instances | Restores parents before children and attempts scalar, vector and texture overrides. The 5.1 helper also attempts global static switches. Layer stacks are excluded. When the legacy FBX Phong parent is missing, the tool uses the available Interchange Phong parent and reports the substitution. |
+
 | Texture2D and SoundWave | Experimental TGA and WAV round trips |
 | Level sequences | Integer-frame transform keys and defaults on existing actors matched by unique label in a single reconstructed level. Check interpolation, cuts and binding identity manually. |
 | Other Blueprint classes, macro libraries, timelines, skeletal animations, landscapes and World Partition | Manual work required. Only loaded actors are considered. |
@@ -59,7 +61,11 @@ These are headless checks on synthetic content. They do not validate rendering o
 
 Other version pairs and migrations from Epic to broadcast editors are untested.
 
+Material graph checks do not validate pixels, shader compilation, every output pin or all property values. Inspect the result in the target renderer. In UE 5.1 the editor cannot safely create dynamic parameter nodes inside functions. These nodes are skipped and reported. The tool uses local text exports in Transit, which may contain project-specific data. Keep that folder private.
+
 ## Français
+
+Avec le module natif UE 5.1 correspondant, la version 0.7 reconstruit les graphes de matériaux et de fonctions et compare les nœuds et connexions après relecture. Elle tente aussi de rétablir les commutateurs statiques globaux. Les couches et les paramètres dynamiques dans les fonctions restent exclus. Vérifier la compilation des shaders et le rendu dans l’éditeur cible. Les exports texte de Transit sont privés.
 
 L’application reconstruit les éléments pris en charge dans un nouveau projet. Elle relance le moteur cible pour vérifier les fichiers sur disque, sans rendu.
 

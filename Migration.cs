@@ -222,6 +222,7 @@ static class Migration
             psi.Environment["PD_LANG"] = T("fr","en");
             psi.Environment["PD_ROOT"] = work;
             psi.Environment["PD_STAGE"] = stage;
+            if(writeGraphs && target.Id=="5.1") psi.Environment["PD_SHADER"]="1";
             if(source.Family=="Epic" && target.Family=="Epic")
                 psi.Environment["PD_MINOR"]=target.Version.Minor.ToString();
             stop.ThrowIfCancellationRequested();

@@ -1,5 +1,10 @@
 import unreal as u
 
+paint = u.EditorAssetLibrary.load_asset("/Game/Looks/Paint")
+rough = u.MaterialEditingLibrary.get_material_property_input_node(paint, u.MaterialProperty.MP_ROUGHNESS)
+assert str(rough.get_editor_property("parameter_name")) == "Finish"
+assert abs(rough.get_editor_property("default_value") - 0.375) < 0.0001
+
 levels = u.get_editor_subsystem(u.LevelEditorSubsystem)
 assert levels.load_level("/Game/Maps/Test")
 actors = u.get_editor_subsystem(u.EditorActorSubsystem).get_all_level_actors()

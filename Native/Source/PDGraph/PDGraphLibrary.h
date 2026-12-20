@@ -9,6 +9,8 @@ class PDGRAPH_API UPDGraphLibrary : public UBlueprintFunctionLibrary
     GENERATED_BODY()
 public:
     UFUNCTION(BlueprintCallable, Category="Downgrader")
+    static bool SetShaderField(UObject* Target, bool EditorData, const FString& Field, int32 Index, const FString& Value);
+    UFUNCTION(BlueprintCallable, Category="Downgrader")
     static int32 SavedMinor(const FString& Filename);
     UFUNCTION(BlueprintCallable, Category="Downgrader")
     static FString ReadGraph(UBlueprint* Blueprint, bool Construction);
