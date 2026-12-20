@@ -1,6 +1,10 @@
 #include "PDGraphLibrary.h"
 #include "Materials/Material.h"
 #if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+#include "Engine/UserDefinedEnum.h"
+#include "Engine/UserDefinedStruct.h"
+#include "Kismet2/StructureEditorUtils.h"
+#include "UserDefinedStructure/UserDefinedStructEditorData.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "StaticParameterSet.h"
 #endif
@@ -24,6 +28,58 @@
 #include "HAL/FileManager.h"
 
 IMPLEMENT_MODULE(FDefaultModuleImpl, PDGraph)
+
+bool UPDGraphLibrary::RestoreType(UObject* Asset, const FString& Identity, const TArray<FString>& Entries, int32 NextId)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    if (!IsValid(Asset) || Entries.IsEmpty() || NextId < 0) return false;
+    if (UUserDefinedEnum* Enum = Cast<UUserDefinedEnum>(Asset))
+    {
+        if (Entries.Num() > 255) return false;
+        TArray<TPair<FName,int64>> Names;
+        TSet<FName> Seen;
+        for (const FString& Key : Entries)
+        {
+            if (!Key.StartsWith(TEXT("NewEnumerator")) || Seen.Contains(FName(*Key))) return false;
+            Seen.Add(FName(*Key));
+            Names.Emplace(FName(*(Enum->GetName()+TEXT("::")+Key)), Names.Num());
+        }
+        if (!Enum->SetEnums(Names,UEnum::ECppForm::Namespaced)) return false;
+        FProperty* Map = Enum->GetClass()->FindPropertyByName(TEXT("DisplayNameMap"));
+        FProperty* Id = Enum->GetClass()->FindPropertyByName(TEXT("UniqueNameIndex"));
+        if (!Map || !Id || !Map->ImportText_InContainer(*Identity,Enum,Enum,PPF_None)) return false;
+        Id->ImportText_InContainer(*FString::FromInt(NextId),Enum,Enum,PPF_None);
+        Enum->MarkPackageDirty();
+        return Enum->NumEnums()==Entries.Num()+1;
+    }
+    if (UUserDefinedStruct* Struct = Cast<UUserDefinedStruct>(Asset))
+    {
+        FGuid Guid;
+        if (!FGuid::Parse(Identity,Guid) || !Struct->EditorData) return false;
+        FArrayProperty* P = FindFProperty<FArrayProperty>(Struct->EditorData->GetClass(),TEXT("VariablesDescriptions"));
+        if (!P) return false;
+        TArray<FStructVariableDescription> Fields;
+        TSet<FName> Seen;
+        for (const FString& Entry : Entries)
+        {
+            FStructVariableDescription& D = Fields.AddDefaulted_GetRef();
+            if (!P->Inner->ImportText_Direct(*Entry,&D,Struct->EditorData,PPF_None) ||
+                !D.VarGuid.IsValid() || D.VarName.IsNone() || Seen.Contains(D.VarName) ||
+                !FStructureEditorUtils::CanHaveAMemberVariableOfType(Struct,D.ToPinType())) return false;
+            Seen.Add(D.VarName);
+        }
+        Struct->Guid=Guid;
+        FStructureEditorUtils::GetVarDesc(Struct)=MoveTemp(Fields);
+        if (FProperty* Id=Struct->EditorData->GetClass()->FindPropertyByName(TEXT("UniqueNameId")))
+            Id->ImportText_InContainer(*FString::FromInt(NextId),Struct->EditorData,Struct,PPF_None);
+        Struct->Status=UDSS_Dirty;
+        FStructureEditorUtils::CompileStructure(Struct);
+        Struct->MarkPackageDirty();
+        return Struct->Status==UDSS_UpToDate;
+    }
+#endif
+    return false;
+}
 
 bool UPDGraphLibrary::SetShaderField(UObject* Target, bool EditorData, const FString& Field, int32 Index, const FString& Value)
 {

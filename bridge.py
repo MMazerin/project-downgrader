@@ -302,6 +302,133 @@ def graph_signature(text):
     return classes, text.count("LinkedTo=")
 
 
+def type_data(name, kind, text):
+    def prop(key, fallback=""):
+        match = re.search(r"(?m)^[ \t]*" + key + r"=([^\r\n]+)", text)
+        return match[1] if match else fallback
+    if kind == "UserDefinedEnum":
+        identity = prop("DisplayNameMap")
+        entries = re.findall(r'\("?(\bNewEnumerator\d+)"?,', identity)
+        next_id = int(prop("UniqueNameIndex", "0"))
+        deps = []
+    else:
+        identity = prop("Guid")
+        entries = re.findall(r"VariablesDescriptions\(\d+\)=([^\r\n]+)", text)
+        next_id = int(prop("UniqueNameId", "0"))
+        deps = sorted(set(re.findall(r"UserDefined(?:Struct|Enum)'(/Game/[^.']+)\.", text)))
+    check(entries and identity, name)
+    return dict(path=name, kind=kind, identity=identity, entries=entries, next_id=next_id, deps=deps)
+
+
+def rebuild_type(row):
+    name = row["path"]
+    folder, label = name.rsplit("/", 1)
+    factory = u.EnumFactory() if row["kind"] == "UserDefinedEnum" else u.StructureFactory()
+    obj = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
+        label, folder, getattr(u, row["kind"]), factory), name)
+    check(helper().restore_type(obj, row["identity"], row["entries"], row["next_id"]),
+          msg("Définition de type incompatible", "Incompatible type definition"))
+    check(u.EditorLoadingAndSavingUtils.save_packages([obj.get_outermost()], False), name)
+
+
+
+def interface_data(name, text):
+    names = re.findall(r"""FunctionGraphs\(\d+\)=.*?EdGraph'"?([^'"]+)""", text)
+    graphs, stack, body, classes = {}, [], None, {}
+    for raw in text.splitlines():
+        s = raw.strip()
+        if s.startswith("Begin Object "):
+            key = re.search(r'Name="([^"]+)"', s)
+            stack.append(key[1] if key else "")
+            if len(stack) == 2 and stack[-1] in names:
+                graphs.setdefault(stack[-1], {"guid": "", "nodes": []})
+            if len(stack) == 3 and stack[1] in graphs:
+                cls = re.search(r'Class=(\S+)', s)
+                if cls:
+                    classes[tuple(stack)] = cls[1]
+                elif tuple(stack) in classes:
+                    typ = classes[tuple(stack)]
+                    check(typ in ("/Script/BlueprintGraph.K2Node_FunctionEntry",
+                                  "/Script/BlueprintGraph.K2Node_FunctionResult",
+                                  "/Script/UnrealEd.EdGraphNode_Comment"), typ)
+                    body = ['Begin Object Class=%s Name="%s"' % (typ, stack[-1])]
+        elif s == "End Object":
+            if body is not None and len(stack) == 3:
+                graphs[stack[1]]["nodes"].append("\r\n".join(body + ["End Object", ""]))
+                body = None
+            if stack:
+                stack.pop()
+        elif body is not None and s:
+            body.append("   " + s)
+        elif len(stack) == 2 and stack[-1] in graphs and s.startswith("GraphGuid="):
+            graphs[stack[-1]]["guid"] = s.split("=")[1]
+    functions = []
+    for label in names:
+        g = graphs[label]
+        check(g["guid"] and g["nodes"], label)
+        functions.extend([label, g["guid"], "".join(g["nodes"])])
+    check(functions, name)
+    deps = sorted(set(re.findall(r"UserDefined(?:Struct|Enum)'(/Game/[^.']+)\.", text)))
+    return dict(path=name, kind="Blueprint", interface=True, functions=functions, deps=deps)
+
+
+def interface_signature(functions):
+    result = []
+    for i in range(0, len(functions), 3):
+        label, guid, text = functions[i:i+3]
+        pins = []
+        for line in text.splitlines():
+            if "CustomProperties UserDefinedPin" in line:
+                pins.append(tuple(re.findall(r'(?:PinName|PinCategory|PinSubCategory|DesiredPinDirection)="?([^",)]+)', line)))
+        result.append((label, guid, sorted(pins)))
+    return sorted(result)
+
+
+
+def component_blueprint(obj, name, text, index):
+    lib = u.SubobjectDataBlueprintFunctionLibrary
+    sub = u.get_engine_subsystem(u.SubobjectDataSubsystem)
+    components = {}
+    for handle in sub.k2_gather_subobject_data_for_blueprint(obj):
+        data = lib.get_data(handle)
+        part = lib.get_object_for_blueprint(data, obj)
+        key = str(lib.get_variable_name(data))
+        if not part or key in ("None", "DefaultSceneRoot") or key in components:
+            continue
+        cls = part.get_class().get_name()
+        if cls not in ("SceneComponent", "StaticMeshComponent"):
+            report.append([name, key, cls, msg("Composant exclu", "Component excluded")])
+            continue
+        parent = str(lib.get_variable_name(lib.get_data(lib.get_parent_handle(data))))
+        if parent == "None":
+            parent = ""
+        mesh = part.get_editor_property("static_mesh") if cls == "StaticMeshComponent" else None
+        r = part.get_editor_property("relative_rotation")
+        transform = "|".join(",".join("%.6f" % n for n in group) for group in (
+            xyz(part.get_editor_property("relative_location")), (r.pitch, r.yaw, r.roll),
+            xyz(part.get_editor_property("relative_scale3d"))))
+        components[key] = [cls, parent, transform, mesh.get_path_name() if mesh else ""]
+    fields, valid = ["Actor"], {"", "DefaultSceneRoot"}
+    for _ in range(len(components)):
+        before = len(valid)
+        for key, values in components.items():
+            if key not in valid and values[1] in valid:
+                fields.extend(["component", key] + values)
+                valid.add(key)
+        if len(valid) == before:
+            break
+    for key in components.keys() - valid:
+        report.append([name, key, msg("Parent absent", "Missing parent")])
+    check(any(fields[i+5] for i in range(1, len(fields), 6)),
+          msg("Aucun maillage récupérable", "No recoverable mesh"))
+    report.append([name, msg("Composants visuels seulement. Logique et variables exclues. Archive locale",
+                             "Visual components only. Logic and variables excluded. Local archive"),
+                   "shader-%s.t3d" % index])
+    return dict(path=name, kind="Blueprint", fields=fields, graphs=["", ""],
+                functions=[], visual_only=True)
+
+
+
 def blueprint_data(obj, name):
     pd = helper()
     fields = list(pd.describe_actor(obj))
@@ -318,6 +445,10 @@ def blueprint_data(obj, name):
 def check_blueprint(bp, row):
     pd = helper()
     check(pd.compile_checked(bp), msg("Erreur ou avertissement de compilation", "Compile error or warning"))
+    if row.get("interface"):
+        check(interface_signature(pd.read_functions(bp)) == interface_signature(row["functions"]),
+              msg("Signature d’interface différente", "Interface signature differs"))
+        return
     for index, text in enumerate(row["graphs"]):
         if text:
             check(graph_signature(pd.read_graph(bp, bool(index))) == graph_signature(text),
@@ -330,6 +461,15 @@ def check_blueprint(bp, row):
                   for j in range(0, len(funcs), 3)), msg("Fonction différente · ", "Function mismatch · ") + label)
     for i in range(1, len(row["fields"]), 6):
         field = row["fields"][i:i+6]
+        if row.get("visual_only"):
+            candidate = next((restored[j:j+6] for j in range(1, len(restored), 6)
+                              if restored[j+1] == field[1]), None)
+            check(candidate and candidate[:4] == field[:4] and candidate[5] == field[5], field[1])
+            expected = [float(x) for x in re.split(r"[,|]", field[4])]
+            found = [float(x) for x in re.split(r"[,|]", candidate[4])]
+            if len(found) != 9 or any(abs(a-b) > 0.001 for a, b in zip(expected, found)):
+                report.append([row["path"], field[1], msg("Transformation à contrôler", "Check transform")])
+            continue
         if field[0] != "skip":
             check(any(restored[j:j+6] == field for j in range(1, len(restored), 6)),
                   msg("Champ différent · ", "Field mismatch · ") + field[1])
@@ -338,6 +478,13 @@ def check_blueprint(bp, row):
 def rebuild_blueprint(row):
     pd = helper()
     folder, label = row["path"].rsplit("/", 1)
+    if row.get("interface"):
+        bp = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
+            label, folder, u.Blueprint, u.BlueprintInterfaceFactory()), label)
+        check(pd.write_functions(bp, row["functions"]), label)
+        check_blueprint(bp, row)
+        check(assets.save_loaded_asset(bp, False), label)
+        return
     factory = u.BlueprintFactory()
     factory.set_editor_property("parent_class", u.Actor)
     bp = check(u.AssetToolsHelpers.get_asset_tools().create_asset(label, folder, u.Blueprint, factory), label)
@@ -453,6 +600,11 @@ def export(path, index):
         return dict(path=name, kind="Original")
     obj = check(assets.load_asset(name), name)
     kind = obj.get_class().get_name()
+    if os.getenv("PD_SHADER") and kind in ("UserDefinedEnum", "UserDefinedStruct"):
+        row = type_data(name, kind, shader_text(obj, index))
+        report.append([name, msg("Vérifier l’ordre des valeurs et les données par défaut",
+                                 "Check value order and defaults")])
+        return row
     if kind == "LevelSequence":
         data = sequence_data(obj)
         check(data["bindings"], msg("Aucune transformation liée", "No bound transforms"))
@@ -460,7 +612,23 @@ def export(path, index):
                                  "Transforms only. Check curves and cuts.")])
         return dict(path=name, kind=kind, animation=data)
     if kind == "Blueprint":
+        if os.getenv("PD_SHADER") and not hasattr(u, "PDGraphLibrary"):
+            text = shader_text(obj, index)
+            if "BlueprintType=BPTYPE_Interface" in text:
+                report.append([name, msg("Contrôler les implémentations de l’interface",
+                                         "Check interface implementations")])
+                return interface_data(name, text)
+            if "ParentClass=\"/Script/CoreUObject.Class'/Script/Engine.Actor'\"" in text:
+                return component_blueprint(obj, name, text, index)
+            report.append([name, msg("Graphe archivé dans Transit", "Graph archived in Transit"), "shader-%s.t3d" % index])
         return blueprint_data(obj, name)
+    if kind == "DataTable" and os.getenv("PD_SHADER"):
+        table = u.DataTableFunctionLibrary
+        struct = check(obj.get_editor_property("row_struct"), name).get_path_name().split(".")[0]
+        check(struct.startswith("/Game/"), struct)
+        report.append([name, msg("Vérifier le contenu des cellules", "Check cell values")])
+        return dict(path=name, kind=kind, deps=[struct], data=table.export_data_table_to_json_string(obj),
+                    keys=sorted(str(x) for x in table.get_data_table_row_names(obj)))
     if os.getenv("PD_SHADER") and kind in ("Material", "MaterialFunction"):
         text = shader_text(obj, index)
         shader = parse_shader(text)
@@ -506,6 +674,15 @@ def rebuild(row):
     name = row["path"]
     if row["kind"] == "Original":
         check(assets.load_asset(name), name)
+    elif row["kind"] in ("UserDefinedEnum", "UserDefinedStruct"):
+        rebuild_type(row)
+    elif row["kind"] == "DataTable":
+        folder, label = name.rsplit("/", 1)
+        factory = u.DataTableFactory()
+        factory.set_editor_property("struct", check(assets.load_asset(row["deps"][0]), name))
+        obj = check(u.AssetToolsHelpers.get_asset_tools().create_asset(label, folder, u.DataTable, factory), name)
+        check(u.DataTableFunctionLibrary.fill_data_table_from_json_string(obj, row["data"]), name)
+        check(assets.save_loaded_asset(obj, False), name)
     elif row["kind"] == "LevelSequence":
         restore_sequence(row)
     elif row["kind"] == "Blueprint":
@@ -600,6 +777,25 @@ def verify(row):
         if row["kind"] == "LevelSequence":
             check(sequence_data(obj) == row["animation"], msg("Clés différentes", "Key mismatch"))
         check(obj.get_class().get_name() == row["kind"], msg("Classe différente", "Class mismatch"))
+        if row["kind"] == "DataTable":
+            keys = sorted(str(x) for x in u.DataTableFunctionLibrary.get_data_table_row_names(obj))
+            check(keys == row["keys"], msg("Lignes différentes", "Row names differ"))
+        if row["kind"] in ("UserDefinedEnum", "UserDefinedStruct"):
+            actual = type_data(name, row["kind"], shader_text(obj, "type-" + str(i)))
+            if row["kind"] == "UserDefinedEnum":
+                check(actual["entries"] == row["entries"], msg("Énumérateurs différents", "Enumerator mismatch"))
+                def labels(value):
+                    return re.sub(r'NSLOCTEXT\("[^"]*",\s*"[^"]*",\s*', 'LABEL(', value)
+                if labels(actual["identity"]) != labels(row["identity"]):
+                    report.append([name, msg("Libellés à vérifier", "Review display labels")])
+            else:
+                def signature(data):
+                    return [re.findall(r'(?:VarGuid|FriendlyName|Category|ContainerType)="?([^",)]+)', x)
+                            for x in data["entries"]]
+                check(actual["identity"] == row["identity"] and signature(actual) == signature(row),
+                      msg("Champs de structure différents", "Struct field mismatch"))
+                if actual["entries"] != row["entries"]:
+                    report.append([name, msg("Valeurs ou métadonnées à vérifier", "Check defaults or metadata")])
         if row["kind"] == "Blueprint":
             check_blueprint(obj, row)
         if row["kind"] == "MaterialInstanceConstant":

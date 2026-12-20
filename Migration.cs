@@ -161,8 +161,11 @@ static class Migration
         bool readGraphs=InstallGraphBridge(temp,source);
         bool writeGraphs=InstallGraphBridge(result,target);
         if(!readGraphs || !writeGraphs)
-            warnings.Add(T("Module Blueprint absent ou incompatible. Vérifier les versions des moteurs.",
-                           "Blueprint helper missing or incompatible. Check engine builds."));
+            warnings.Add(writeGraphs && target.Id=="5.1"
+                ? T("Logique Actor exclue. Les assemblages visuels ne contiennent pas le code des événements.",
+                    "Actor logic excluded. Visual assemblies do not include event code.")
+                : T("Module Blueprint absent ou incompatible. Vérifier les versions des moteurs.",
+                    "Blueprint helper missing or incompatible. Check engine builds."));
         var reportPath=Path.Combine(root,Report);
         void Issue(string name,string issue)
         {
