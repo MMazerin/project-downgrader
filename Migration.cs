@@ -6,7 +6,7 @@ using System.Reflection;
 
 static class Language
 {
-    public static bool English = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "fr";
+    public static bool English;
     public static string T(string fr,string en) => English ? en : fr;
     public static string Report => T("Rapport.txt","Report.txt");
 }
@@ -162,8 +162,8 @@ static class Migration
         bool writeGraphs=InstallGraphBridge(result,target);
         if(!readGraphs || !writeGraphs)
             warnings.Add(writeGraphs && target.Id=="5.1"
-                ? T("Logique Actor exclue. Les assemblages visuels ne contiennent pas le code des événements.",
-                    "Actor logic excluded. Visual assemblies do not include event code.")
+                ? T("Acteurs · Vérifier les fonctions exclues, les composants et les événements dans le rapport.",
+                    "Actors · Check the report for skipped functions, components and events.")
                 : T("Module Blueprint absent ou incompatible. Vérifier les versions des moteurs.",
                     "Blueprint helper missing or incompatible. Check engine builds."));
         var reportPath=Path.Combine(root,Report);
@@ -212,7 +212,7 @@ static class Migration
         string phase="";
         int Stage(Engine engine, string path, string stage)
         {
-            phase=stage switch { "export"=>"Export", "import"=>"Import", _=>T("Contrôle","Verification") };
+            phase=stage switch { "export"=>"Export", "import"=>"Import", "logic"=>"Blueprints", _=>T("Contrôle","Verification") };
             var psi = new ProcessStartInfo(engine.Exe) { UseShellExecute=false, CreateNoWindow=true };
             foreach (var arg in new[]{path,"-run=pythonscript","-DisablePipInstall","-script="+FileIn("bridge.py").Replace('\\','/'),
                 "-abslog="+FileIn(stage+".log"),"-nullrhi","-unattended","-nop4","-nosplash","-NoSound",
@@ -281,6 +281,11 @@ static class Migration
             }
             log($"3 / 4    Import · {exported} packages · {target}");
             int imported=exported==0 ? 0 : Stage(target,result,"import");
+            if(imported>0 && File.Exists(FileIn("logic-request.json")))
+            {
+                log(T("Compilation des graphes Blueprint", "Compiling Blueprint graphs"));
+                Stage(target,result,"logic");
+            }
             log($"4 / 4    {T("Relecture","Verification")} · {imported} packages");
             if(imported>0) Stage(target,result,"verify");
             if(writeGraphs)

@@ -2,6 +2,9 @@
 #include "Materials/Material.h"
 #if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
 #include "Engine/UserDefinedEnum.h"
+#include "Engine/TimelineTemplate.h"
+#include "Factories.h"
+#include "Curves/CurveFloat.h"
 #include "Engine/UserDefinedStruct.h"
 #include "Kismet2/StructureEditorUtils.h"
 #include "UserDefinedStructure/UserDefinedStructEditorData.h"
@@ -28,6 +31,124 @@
 #include "HAL/FileManager.h"
 
 IMPLEMENT_MODULE(FDefaultModuleImpl, PDGraph)
+
+// For a complete graph the editor's clipboard path would rename existing
+// timelines and custom events. Keep the serialized identities instead.
+static void PDImportGraph(UEdGraph* Graph, const FString& Data, TSet<UEdGraphNode*>& Imported)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    if (Data.StartsWith(TEXT("PD_FULL_GRAPH\n")))
+    {
+        struct FGraphReader final : FCustomizableTextObjectFactory
+        {
+            UEdGraph* G;
+            TSet<UEdGraphNode*>& Nodes;
+            FGraphReader(UEdGraph* Target,TSet<UEdGraphNode*>& Out)
+                : FCustomizableTextObjectFactory(GWarn),G(Target),Nodes(Out) {}
+            bool CanCreateClass(UClass* C,bool& Skip) const override
+            {
+                Skip=true;
+                return C && C->IsChildOf(UEdGraphNode::StaticClass()) &&
+                    !C->HasAnyClassFlags(CLASS_Abstract) &&
+                    (C->GetPathName().StartsWith(TEXT("/Script/BlueprintGraph.K2Node_")) ||
+                     C->GetPathName()==TEXT("/Script/UnrealEd.EdGraphNode_Comment"));
+            }
+            void ProcessConstructedObject(UObject* Obj) override
+            {
+                if (UEdGraphNode* N=Cast<UEdGraphNode>(Obj))
+                {
+                    G->Nodes.Add(N);
+                    Nodes.Add(N);
+                }
+            }
+        };
+        FGraphReader Reader(Graph,Imported);
+        Reader.ProcessBuffer(Graph,RF_Transactional,Data.Mid(14).Replace(
+            TEXT("\n   bDefaultsToPureFunc="), TEXT("\n   bIsPureFunc=")));
+        return;
+    }
+#endif
+    FEdGraphUtilities::ImportNodesFromText(Graph,Data,Imported);
+}
+
+bool UPDGraphLibrary::RestoreCurve(UObject* Curve, const TArray<FString>& Lines)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    if (!IsValid(Curve) || !Curve->IsA<UCurveBase>() || Lines.IsEmpty()) return false;
+    for (const FString& Line : Lines)
+    {
+        FString Field, Value, Base, Suffix;
+        if (!Line.Split(TEXT("="), &Field, &Value)) return false;
+        const int32 Index = Field.Split(TEXT("("),&Base,&Suffix) ? FCString::Atoi(*Suffix) : 0;
+        if (!Base.IsEmpty()) Field = Base;
+        if (Field != TEXT("FloatCurve") && Field != TEXT("FloatCurves") && Field != TEXT("bIsEventCurve") &&
+            !Field.StartsWith(TEXT("Adjust")) && Field != TEXT("bClampColor")) return false;
+        FProperty* P = Curve->GetClass()->FindPropertyByName(FName(*Field));
+        if (!P || Index<0 || Index>=P->ArrayDim ||
+            !P->ImportText_Direct(*Value,P->ContainerPtrToValuePtr<void>(Curve,Index),Curve,PPF_None)) return false;
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool UPDGraphLibrary::RestoreMembers(UBlueprint* Blueprint, const TArray<FString>& Variables, const TArray<FString>& Defaults)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    if (!Blueprint || Blueprint->ParentClass!=AActor::StaticClass() || !Blueprint->NewVariables.IsEmpty() ||
+        Variables.Num()!=Defaults.Num()) return false;
+    FArrayProperty* P = FindFProperty<FArrayProperty>(UBlueprint::StaticClass(), TEXT("NewVariables"));
+    if (!P) return false;
+    TArray<FBPVariableDescription> Fields;
+    for (int32 I=0; I<Variables.Num(); ++I)
+    {
+        FBPVariableDescription& D = Fields.AddDefaulted_GetRef();
+        if (!P->Inner->ImportText_Direct(*Variables[I],&D,Blueprint,PPF_None) ||
+            D.VarName.IsNone() || !D.VarGuid.IsValid() ||
+            (Variables[I].Contains(TEXT("PinSubCategoryObject=")) && !D.VarType.PinSubCategoryObject.IsValid())) return false;
+        D.DefaultValue=Defaults[I];
+    }
+    Blueprint->NewVariables=MoveTemp(Fields);
+    FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool UPDGraphLibrary::RestoreTimeline(UBlueprint* Blueprint, const FString& Label, const TArray<FString>& Lines, const TArray<FString>& Curves)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    if (!Blueprint || !Blueprint->GeneratedClass || Blueprint->ParentClass!=AActor::StaticClass() ||
+        Label.IsEmpty() || Curves.IsEmpty() || Curves.Num()%2) return false;
+    UTimelineTemplate* Timeline = FBlueprintEditorUtils::AddNewTimeline(Blueprint,FName(*Label));
+    if (!Timeline) return false;
+    for (const FString& Line : Lines)
+    {
+        FString Field,Value;
+        if (!Line.Split(TEXT("="),&Field,&Value)) return false;
+        if (Field!=TEXT("TimelineGuid") && Field!=TEXT("LengthMode") && Field!=TEXT("TimelineLength") &&
+            Field!=TEXT("bAutoPlay") && Field!=TEXT("bLoop") && Field!=TEXT("bIgnoreTimeDilation")) return false;
+        FProperty* P=Timeline->GetClass()->FindPropertyByName(FName(*Field));
+        if (!P || !P->ImportText_InContainer(*Value,Timeline,Timeline,PPF_None)) return false;
+    }
+    for (int32 I=0; I<Curves.Num(); I+=2)
+    {
+        const bool External=Curves[I+1].StartsWith(TEXT("/Game/"));
+        UCurveFloat* Curve=External ? LoadObject<UCurveFloat>(nullptr,*Curves[I+1]) :
+            NewObject<UCurveFloat>(Blueprint->GeneratedClass,NAME_None,RF_Transactional);
+        if (!Curve || (!External && !RestoreCurve(Curve,{Curves[I+1]}))) return false;
+        FTTFloatTrack& T=Timeline->FloatTracks.AddDefaulted_GetRef();
+        T.CurveFloat=Curve;
+        T.bIsExternalCurve=External;
+        T.SetTrackName(FName(*Curves[I]),Timeline);
+    }
+    return true;
+#else
+    return false;
+#endif
+}
 
 bool UPDGraphLibrary::RestoreType(UObject* Asset, const FString& Identity, const TArray<FString>& Entries, int32 NextId)
 {
@@ -169,7 +290,7 @@ int32 UPDGraphLibrary::WriteGraph(UBlueprint* Blueprint, bool Construction, cons
     const auto OldNodes = G->Nodes;
     for (UEdGraphNode* Old : OldNodes) if (Old) Old->DestroyNode();
     TSet<UEdGraphNode*> Imported;
-    FEdGraphUtilities::ImportNodesFromText(G, Data, Imported);
+    PDImportGraph(G, Data, Imported);
     FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
     return Imported.Num();
 }
@@ -264,7 +385,7 @@ bool UPDGraphLibrary::WriteFunctions(UBlueprint* Blueprint, const TArray<FString
         else if (Event) Blueprint->UbergraphPages.Add(G);
         else Blueprint->FunctionGraphs.Add(G);
         TSet<UEdGraphNode*> Imported;
-        FEdGraphUtilities::ImportNodesFromText(G, Functions[I+2], Imported);
+        PDImportGraph(G, Functions[I+2], Imported);
         if (!Imported.Num() && !(Event && Functions[I+2].IsEmpty())) return false;
     }
     return true;

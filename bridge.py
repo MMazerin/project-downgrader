@@ -332,8 +332,9 @@ def rebuild_type(row):
 
 
 
-def interface_data(name, text):
-    names = re.findall(r"""FunctionGraphs\(\d+\)=.*?EdGraph'"?([^'"]+)""", text)
+def interface_data(name, text, library=False, names=None):
+    if names is None:
+        names = re.findall(r"""FunctionGraphs\(\d+\)=.*?EdGraph'"?([^'"]+)""", text)
     graphs, stack, body, classes = {}, [], None, {}
     for raw in text.splitlines():
         s = raw.strip()
@@ -348,7 +349,8 @@ def interface_data(name, text):
                     classes[tuple(stack)] = cls[1]
                 elif tuple(stack) in classes:
                     typ = classes[tuple(stack)]
-                    check(typ in ("/Script/BlueprintGraph.K2Node_FunctionEntry",
+                    check((library and typ.startswith("/Script/BlueprintGraph.K2Node_")) or
+                          typ in ("/Script/BlueprintGraph.K2Node_FunctionEntry",
                                   "/Script/BlueprintGraph.K2Node_FunctionResult",
                                   "/Script/UnrealEd.EdGraphNode_Comment"), typ)
                     body = ['Begin Object Class=%s Name="%s"' % (typ, stack[-1])]
@@ -369,7 +371,8 @@ def interface_data(name, text):
         functions.extend([label, g["guid"], "".join(g["nodes"])])
     check(functions, name)
     deps = sorted(set(re.findall(r"UserDefined(?:Struct|Enum)'(/Game/[^.']+)\.", text)))
-    return dict(path=name, kind="Blueprint", interface=True, functions=functions, deps=deps)
+    return dict(path=name, kind="Blueprint", interface=not library, library=library,
+                functions=functions, deps=deps)
 
 
 def interface_signature(functions):
@@ -382,6 +385,173 @@ def interface_signature(functions):
                 pins.append(tuple(re.findall(r'(?:PinName|PinCategory|PinSubCategory|DesiredPinDirection)="?([^",)]+)', line)))
         result.append((label, guid, sorted(pins)))
     return sorted(result)
+
+
+
+def curve_lines(text):
+    return [s.strip() for s in text.splitlines() if re.match(
+        r"^\s*(?:FloatCurves?(?:\(\d+\))?|bIsEventCurve|Adjust\w+|bClampColor)=", s)]
+
+
+def canonical_curve(lines):
+    # UE 5.1 omits a zero key value when exporting rich curves.
+    return [re.sub(r'([,(])Value=-?0\.000000(?=[,)])', r'\1', s)
+            .replace("(,", "(").replace(",,", ",").replace(",)", ")") for s in lines]
+
+
+def archive_actor(obj, name, text, index):
+    row = component_blueprint(obj, name, text, index)
+    if "LinkedTo=" not in text:
+        return row
+    try:
+        cls = check(obj.generated_class(), name)
+        serial = []
+        def fetch(key):
+            part = u.get_default_object(cls) if key == "Defaults" else u.find_object(cls, key)
+            serial.append(key)
+            return shader_text(check(part, key), "actor-%s-%s" % (index, len(serial)))
+        # Skip graphs using classes from a studio runtime not installed on the target.
+        modules = set(re.findall(r"/Script/(\w+)\.", text))
+        unknown = modules - {"CoreUObject", "Engine", "BlueprintGraph", "UnrealEd", "Kismet",
+                             "KismetCompiler", "InputCore", "SlateCore", "MediaAssets", "MediaUtils"}
+        check(not unknown, msg("Modules manquants", "Missing modules") + " " + ", ".join(sorted(unknown)))
+        row["logic"] = actor_logic(name, text, fetch)
+    except Exception as error:
+        report.append([name, msg("Composants seuls", "Components only"), str(error)])
+    return row
+
+
+def actor_logic(name, text, fetch):
+    check(not re.search(r"(?m)^   (?:ImplementedInterfaces|MacroGraphs)\(", text), name)
+    graph_names = re.findall(r"""(?:FunctionGraphs|UbergraphPages)\(\d+\)=.*?EdGraph'"?([^'"]+)""", text)
+    data = interface_data(name, text, library=True, names=graph_names)
+    functions, graphs = [], ["", ""]
+    for i in range(0, len(data["functions"]), 3):
+        label, guid, nodes = data["functions"][i:i+3]
+        if label in ("EventGraph", "UserConstructionScript"):
+            graphs[int(label == "UserConstructionScript")] = nodes
+        else:
+            functions.extend([label, guid, nodes])
+    variables = re.findall(r"(?m)^   NewVariables\(\d+\)=([^\r\n]+)", text)
+    defaults = dict(re.findall(r"(?m)^   ([^=\r\n]+)=([^\r\n]*)", fetch("Defaults")))
+    values = []
+    for field in variables:
+        key = re.search(r'VarName="([^"]+)"', field)[1]
+        value = defaults.get(key, "")
+        if 'PinCategory="string"' in field and value.startswith('"'):
+            value = json.loads(value)
+        values.append(value)
+    timelines = []
+    for key in re.findall(r"Timelines\(\d+\)=.*?TimelineTemplate'[^:]+:([^']+)'", text):
+        t = fetch(key)
+        check(not re.search(r"(?:Event|Vector|LinearColor)Tracks\(", t), key)
+        label = re.search(r'VariableName="([^"]+)"', t)[1]
+        settings = re.findall(r"(?m)^   ((?:TimelineGuid|LengthMode|TimelineLength|bAutoPlay|bLoop|bIgnoreTimeDilation)=[^\r\n]+)", t)
+        tracks = []
+        for track in re.findall(r"FloatTracks\(\d+\)=([^\r\n]+)", t):
+            path = re.search(r"CurveFloat'([^']+)'", track)[1]
+            curve = path if path.startswith("/Game/") else curve_lines(fetch(path.split(":")[1]))[0]
+            tracks.extend([re.search(r'TrackName="([^"]+)"', track)[1], curve])
+        check(tracks, label)
+        timelines.append([label, settings, tracks])
+    return dict(graphs=graphs, functions=functions, variables=variables, defaults=values, timelines=timelines)
+
+
+def media_options_51(graph):
+    # KismetMathLibrary.FromSeconds accepted a float in UE 5.1.
+    graph = "End Object".join(
+        node.replace('PinName="Seconds",PinType.PinCategory="real",PinType.PinSubCategory="double"',
+                     'PinName="Seconds",PinType.PinCategory="real",PinType.PinSubCategory="float"')
+        if "/Script/Engine.KismetMathLibrary" in node and 'MemberName="FromSeconds"' in node else node
+        for node in graph.split("End Object"))
+    if "/Script/MediaUtils.MediaPlayerOptions" not in graph:
+        return graph
+    removed = set()
+    lines = []
+    for line in graph.splitlines():
+        if re.search(r'PinName="Options_(TracksByLanguage|TrackSelection|SeekTimeType)"', line):
+            values = re.findall(r'(?:DefaultValue|AutogeneratedDefaultValue)="((?:\\.|[^"\\])*)"', line)
+            check("LinkedTo=" not in line and len(values) == 2 and values[0] == values[1],
+                  msg("Options média personnalisées incompatibles", "Unsupported media options"))
+            removed.add(re.search(r'PinId=([A-F0-9]+)', line)[1])
+        else:
+            lines.append(line)
+    return re.sub(r'\w+ ([A-F0-9]{32}),', lambda m: "" if m[1] in removed else m[0],
+                  "\r\n".join(lines)+"\r\n")
+
+
+
+def shared_call(graph, missing):
+    """Retain a shared terminal call only for the exact optional-cast diamond."""
+    blocks = re.findall(r'(?ms)^Begin Object .*?^End Object', graph)
+    if len(blocks) != 8 or len(missing) != 1:
+        return None
+    by_kind, pins = {}, {}
+    for block in blocks:
+        head = re.match(r'Begin Object Class=/Script/BlueprintGraph.K2Node_(\w+) Name="(\w+)"', block)
+        if not head:
+            return None
+        kind, node = head.groups()
+        by_kind.setdefault(kind, []).append(node)
+        pins[node] = {}
+        for line in block.splitlines():
+            p = re.search(r'PinId=([A-F0-9]{32}),PinName="([^"]+)"', line)
+            targets = re.search(r'LinkedTo=\(([^)]*)\)', line)
+            if p and targets:
+                pins[node][p[2]] = (p[1], re.findall(r'(\w+) ([A-F0-9]{32})', targets[1]))
+    if {k: len(v) for k, v in by_kind.items()} != dict(
+            FunctionEntry=1, IfThenElse=1, VariableGet=3, DynamicCast=1, CallFunction=2):
+        return None
+    entry, branch, cast = (by_kind[k][0] for k in ("FunctionEntry", "IfThenElse", "DynamicCast"))
+    def dest(node, pin):
+        links = pins[node].get(pin, ("", []))[1]
+        return links[0][0] if len(links) == 1 else None
+    common, optional = dest(branch, "else"), dest(cast, "then")
+    if (dest(entry, "then") != branch or dest(branch, "then") != cast or
+            {common, optional} != set(by_kind["CallFunction"]) or dest(optional, "then") != common or
+            set(pins[entry]) != {"then"} or set(pins[common]) != {"execute"} or
+            {n for n, _ in pins[common]["execute"][1]} != {branch, optional}):
+        return None
+    indexed = dict(zip(pins, blocks))
+    if missing[0] not in indexed[cast] or missing[0] not in indexed[optional]:
+        return None
+    def connect(node, peer, pin):
+        link = "LinkedTo=(%s %s,)" % (peer, pins[peer][pin][0])
+        return re.sub(r"LinkedTo=\([^)]*\)", link, indexed[node])
+    return connect(entry, common, "execute") + "\r\n" + connect(common, entry, "then") + "\r\n"
+
+
+
+def apply_logic(bp, row):
+    pd = helper()
+    logic = row["logic"]
+    logic["graphs"] = [media_options_51(g) for g in logic["graphs"]]
+    kept = []
+    for j in range(0, len(logic["functions"]), 3):
+        label, guid, graph = logic["functions"][j:j+3]
+        missing = [path for path in set(re.findall(r"BlueprintGeneratedClass'(/Game/[^.']+)\.", graph))
+                   if path != row["path"] and not assets.does_asset_exist(path)]
+        if missing:
+            reduced = shared_call(graph, missing)
+            if reduced:
+                report.append([row["path"], label, msg("Appel commun conservé. Branche absente",
+                                                      "Shared call retained. Missing branch"), *missing])
+                kept.extend([label, guid, reduced])
+                continue
+            report.append([row["path"], label, msg("Fonction exclue, classes absentes", "Skipped function, missing classes"), *missing])
+            continue
+        kept.extend([label, guid, media_options_51(graph)])
+    logic["functions"] = kept
+    check(pd.restore_members(bp, logic["variables"], logic["defaults"]), "Variables")
+    for label, settings, curves in logic["timelines"]:
+        check(pd.restore_timeline(bp, label, settings, curves), label)
+    check(pd.write_functions(bp, ["PD_FULL_GRAPH\n"+v if j%3==2 else v
+                                  for j,v in enumerate(kept)]), "Functions")
+    for i, graph in enumerate(logic["graphs"]):
+        if graph:
+            check(pd.write_graph(bp, bool(i), "PD_FULL_GRAPH\n"+graph) > 0, "Graph")
+    check_blueprint(bp, dict(row, **logic))
+    check(assets.save_loaded_asset(bp, False), row["path"])
 
 
 
@@ -421,8 +591,8 @@ def component_blueprint(obj, name, text, index):
         report.append([name, key, msg("Parent absent", "Missing parent")])
     check(any(fields[i+5] for i in range(1, len(fields), 6)),
           msg("Aucun maillage récupérable", "No recoverable mesh"))
-    report.append([name, msg("Composants visuels seulement. Logique et variables exclues. Archive locale",
-                             "Visual components only. Logic and variables excluded. Local archive"),
+    report.append([name, msg("Composants compatibles. Contrôler les événements et les réglages. Archive locale",
+                             "Compatible components. Check events and settings. Local archive"),
                    "shader-%s.t3d" % index])
     return dict(path=name, kind="Blueprint", fields=fields, graphs=["", ""],
                 functions=[], visual_only=True)
@@ -445,9 +615,14 @@ def blueprint_data(obj, name):
 def check_blueprint(bp, row):
     pd = helper()
     check(pd.compile_checked(bp), msg("Erreur ou avertissement de compilation", "Compile error or warning"))
-    if row.get("interface"):
+    if row.get("interface") or row.get("library"):
         check(interface_signature(pd.read_functions(bp)) == interface_signature(row["functions"]),
               msg("Signature d’interface différente", "Interface signature differs"))
+        if row.get("library"):
+            def shapes(data):
+                return {data[j]: graph_signature(data[j+2]) for j in range(0,len(data),3)}
+            check(shapes(pd.read_functions(bp)) == shapes(row["functions"]),
+                  msg("Connexions de fonctions différentes", "Function graph mismatch"))
         return
     for index, text in enumerate(row["graphs"]):
         if text:
@@ -478,9 +653,10 @@ def check_blueprint(bp, row):
 def rebuild_blueprint(row):
     pd = helper()
     folder, label = row["path"].rsplit("/", 1)
-    if row.get("interface"):
+    if row.get("interface") or row.get("library"):
         bp = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
-            label, folder, u.Blueprint, u.BlueprintInterfaceFactory()), label)
+            label, folder, u.Blueprint,
+            u.BlueprintFunctionLibraryFactory() if row.get("library") else u.BlueprintInterfaceFactory()), label)
         check(pd.write_functions(bp, row["functions"]), label)
         check_blueprint(bp, row)
         check(assets.save_loaded_asset(bp, False), label)
@@ -600,6 +776,8 @@ def export(path, index):
         return dict(path=name, kind="Original")
     obj = check(assets.load_asset(name), name)
     kind = obj.get_class().get_name()
+    if os.getenv("PD_SHADER") and kind in ("CurveFloat", "CurveVector", "CurveLinearColor"):
+        return dict(path=name, kind=kind, lines=check(curve_lines(shader_text(obj,index)),name))
     if os.getenv("PD_SHADER") and kind in ("UserDefinedEnum", "UserDefinedStruct"):
         row = type_data(name, kind, shader_text(obj, index))
         report.append([name, msg("Vérifier l’ordre des valeurs et les données par défaut",
@@ -614,12 +792,16 @@ def export(path, index):
     if kind == "Blueprint":
         if os.getenv("PD_SHADER") and not hasattr(u, "PDGraphLibrary"):
             text = shader_text(obj, index)
+            if "BlueprintType=BPTYPE_FunctionLibrary" in text:
+                report.append([name, msg("Bibliothèque de fonctions. Tester les appels.",
+                                         "Function library. Test calls.")])
+                return interface_data(name, text, library=True)
             if "BlueprintType=BPTYPE_Interface" in text:
                 report.append([name, msg("Contrôler les implémentations de l’interface",
                                          "Check interface implementations")])
                 return interface_data(name, text)
             if "ParentClass=\"/Script/CoreUObject.Class'/Script/Engine.Actor'\"" in text:
-                return component_blueprint(obj, name, text, index)
+                return archive_actor(obj, name, text, index)
             report.append([name, msg("Graphe archivé dans Transit", "Graph archived in Transit"), "shader-%s.t3d" % index])
         return blueprint_data(obj, name)
     if kind == "DataTable" and os.getenv("PD_SHADER"):
@@ -676,6 +858,12 @@ def rebuild(row):
         check(assets.load_asset(name), name)
     elif row["kind"] in ("UserDefinedEnum", "UserDefinedStruct"):
         rebuild_type(row)
+    elif row["kind"] in ("CurveFloat", "CurveVector", "CurveLinearColor"):
+        folder, label = name.rsplit("/", 1)
+        obj = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
+            label, folder, getattr(u, row["kind"]), getattr(u, row["kind"]+"Factory")()), name)
+        check(helper().restore_curve(obj, row["lines"]), name)
+        check(assets.save_loaded_asset(obj, False), name)
     elif row["kind"] == "DataTable":
         folder, label = name.rsplit("/", 1)
         factory = u.DataTableFactory()
@@ -777,6 +965,9 @@ def verify(row):
         if row["kind"] == "LevelSequence":
             check(sequence_data(obj) == row["animation"], msg("Clés différentes", "Key mismatch"))
         check(obj.get_class().get_name() == row["kind"], msg("Classe différente", "Class mismatch"))
+        if "lines" in row:
+            check(canonical_curve(curve_lines(shader_text(obj,"curve-"+str(i)))) == canonical_curve(row["lines"]),
+                  msg("Clés de courbe différentes", "Curve keys differ"))
         if row["kind"] == "DataTable":
             keys = sorted(str(x) for x in u.DataTableFunctionLibrary.get_data_table_row_names(obj))
             check(keys == row["keys"], msg("Lignes différentes", "Row names differ"))
@@ -831,6 +1022,9 @@ if stage == "export":
     originals = compatible_packages(rows)
 else:
     rows = read("export.json" if stage == "import" else "import.json")
+    if stage == "verify" and os.path.exists(file("logic.json")):
+        updates = {x["path"]: x for x in read("logic.json")}
+        rows = [updates.get(x["path"], x) for x in rows]
     rows.sort(key=lambda row: {"Original": -1, "Texture2D": 0, "Material": 1, "MaterialInstanceConstant": 2, "StaticMesh": 3, "Blueprint": 4, "World": 5, "LevelSequence": 6}.get(row["kind"], 1))
 if stage == "import":
     rows = shader_order(rows)
@@ -838,12 +1032,24 @@ for i, item in enumerate(rows):
     try:
         if stage == "export":
             result.append(export(item, i))
+        elif stage == "logic":
+            if item.get("logic"):
+                bp = check(assets.load_asset(item["path"]), item["path"])
+                apply_logic(bp, item)
+                item.update(item["logic"])
+                result.append(item)
+                report.append([item["path"], msg("Graphes compilés. Fonctions transférées",
+                                                 "Compiled graphs. Functions transferred"),
+                               str(len(item["functions"])//3)])
         else:
             result.append(rebuild(item) if stage == "import" else verify(item))
     except Exception as error:
         package = item.rsplit(".", 1)[0] if isinstance(item, str) else item["path"]
-        report.append([package, str(error)])
+        reason = msg("Composants seuls", "Components only") if stage == "logic" else stage
+        report.append([package, reason, str(error)] if stage == "logic" else [package, str(error)])
         u.log_warning(traceback.format_exc())
+if stage == "import" and any(r.get("logic") for r in result):
+    write("logic-request.json", True)
 write(stage + "-issues.json", report)
 write(stage + ".json", result)
 u.log("PD_OK_" + stage)

@@ -47,7 +47,7 @@ class Dashboard : Form
 
     public Dashboard()
     {
-        Text="Project Downgrader   /   0.8.0";
+        Text="Project Downgrader   /   0.9.0";
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font=new Font("Segoe UI",10);
         BackColor=Color.FromArgb(22,28,37);
@@ -74,7 +74,7 @@ class Dashboard : Form
             Place(b,x,y,w,36,fr,en);
         }
         Place(new Label {Text="Project Downgrader",Font=new Font("Segoe UI",21,FontStyle.Bold)},27,16,365,48);
-        Place(new Label {Text="UE 5   /   0.8.0",ForeColor=mint},398,32,175,27);
+        Place(new Label {Text="UE 5   /   0.9.0",ForeColor=mint},398,32,175,27);
         Place(language,614,27,150,30);
         language.Items.AddRange(new[]{"Français","English"});
         Place(new Label(),30,81,690,25,"Projet source   ·   Ferme le projet avant la copie","Source project   ·   Close the project before copying");
@@ -147,8 +147,8 @@ class Dashboard : Form
                 (graphs ? T("Blueprints Actor · Module disponible pour les deux versions.",
                             "Actor Blueprints · Helper available for both builds.")
                         : engine.Id=="5.1" && Migration.SupportsGraphs(engine)
-                          ? T("Blueprints · Interfaces et composants visuels compatibles. Logique Actor exclue.",
-                              "Blueprints · Compatible interfaces and visual components. Actor logic excluded.")
+                          ? T("Blueprints · Interfaces, composants, événements et timelines compatibles.",
+                              "Blueprints · Compatible interfaces, components, events and timelines.")
                         : T("Blueprints Actor indisponibles pour ces versions. Les autres assets seront traités.",
                             "Actor Blueprints unavailable for these builds. Other assets will still be processed."))+
                 Environment.NewLine+T("Utilise un projet de confiance. Les scripts de construction peuvent s’exécuter.",
