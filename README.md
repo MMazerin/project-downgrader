@@ -1,6 +1,6 @@
 # Project Downgrader
 
-**0.10.0 · Windows x64 · Unreal Engine 5**
+**0.11.0-beta.1 · Windows x64 · Unreal Engine 5**
 [Guide complet en français](README.fr.md) · [Full English guide](README.en.md) · [Compilation / Build](#compilation--build)
 
 ## Français
@@ -13,6 +13,16 @@ Project Downgrader reconstruit les éléments compatibles d’un projet Unreal E
 2. Sauvegarder et fermer le projet. Travailler hors antenne. Prévoir plusieurs fois la taille de Content en espace libre.
 3. Lancer `Downgrader.exe`, sélectionner le fichier `.uproject`, une version antérieure et un chemin local court hors du projet. Le premier lancement se fait en français. Le choix de langue est mémorisé.
 4. Lire `Rapport.txt` ou `Report.txt`. Ouvrir `Recovered/Recovered.uproject` avec l’éditeur cible. Charger les cartes, vérifier les matériaux et tester les événements en jeu.
+
+### Notes de version 0.11.0-beta.1
+
+**Bêta de récupération sélective.** La vérification contrôle le rechargement sur disque et certaines propriétés. Elle ne garantit ni le rendu, ni la logique en jeu, ni une conversion intégrale.
+
+Dans **Voir le rapport**, choisir un état, chercher un chemin ou un diagnostic et sélectionner une ligne pour lire les détails. Au démarrage, ce bouton ouvre aussi un fichier `Bilan-Report.json` existant. Les diagnostics conservent la langue de la conversion. Le rapport texte reste disponible dans le dossier de sortie. Choisir une destination sans lien symbolique ni jonction.
+
+Chaque fichier inventorié apparaît une seule fois dans le JSON. Les quatre compteurs sont exclusifs. Le total « Relus » du rapport texte additionne `reloaded` (sans signalement) et `partial` (avec réserves). Les autres états sont `failed` et `unverified`. Les avertissements généraux figurent dans `warnings`. Garder ces fichiers en local, ils contiennent des chemins de travail.
+
+En ligne de commande, ajouter `--strict` en dernier. Code 0 si aucun écart n’a été signalé, 2 si une vérification manuelle est requise, 1 si le traitement échoue. Sans cette option, une conversion terminée avec réserves renvoie toujours 0. Avec PowerShell, attendre le programme Windows avec `Start-Process -Wait -PassThru` et lire `ExitCode`.
 
 ### Notes de version 0.10.0
 
@@ -48,6 +58,16 @@ Project Downgrader rebuilds supported Unreal Engine 5 content in an older editor
 2. Back up and close the project. Work offline from live production. Allocate several times the size of Content in free disk space.
 3. Launch `Downgrader.exe`, choose the `.uproject`, an older version and a short local output path outside the project. The first launch defaults to French. The language choice is saved.
 4. Read `Rapport.txt` or `Report.txt`. Open `Recovered/Recovered.uproject` with the target editor. Load the maps, inspect materials and test events in play mode.
+
+### Release notes 0.11.0-beta.1
+
+**Selective recovery beta.** Verification checks disk reloads and selected properties. It cannot guarantee rendering, gameplay behavior or complete project conversion.
+
+In **View report**, filter by status, search for a path or diagnostic and select a row for details. At startup this button can also open an existing `Bilan-Report.json` file. Diagnostics retain the language used during conversion. The text report remains in the output directory. Choose a destination without symbolic links or junctions.
+
+Each inventoried file appears once in the JSON report. The four counts are mutually exclusive. The text report’s “Reloaded” total combines `reloaded` (no issues reported) and `partial` (issues reported). The other states are `failed` and `unverified`. General warnings appear in `warnings`. Keep reports local because they contain working paths.
+
+Append `--strict` as the last command-line argument. Exit code 0 means no issues reported, 2 means manual review required and 1 means processing failed. Without this option, completed runs with issues still return 0. In PowerShell, wait for the Windows application with `Start-Process -Wait -PassThru` and read `ExitCode`.
 
 ### Release notes 0.10.0
 

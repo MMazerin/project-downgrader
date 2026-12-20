@@ -2,11 +2,20 @@
 
 [Français](README.fr.md) · **English** · [Release notes](README.md#english)
 
-**Windows x64 · UE 5 · English / Français · 0.10.0**
+**Windows x64 · UE 5 · English / Français · 0.11.0-beta.1**
 
 Recover a scene and simple Actor Blueprints from a newer Unreal Engine project in an older editor. Project Downgrader creates a separate project, rebuilds supported content, then restarts the target editor to check what actually loads. It leaves the original files in place.
 
-[Previous Windows preview (0.2)](https://github.com/MMazerin/project-downgrader/releases/tag/v0.2.0-alpha.1) · [Guide en français](README.fr.md) · [Build and test](#development)
+### Release notes 0.11.0-beta.1
+
+**Selective recovery beta.** Verification checks disk reloads and selected properties. It cannot guarantee rendering, gameplay behavior or complete project conversion.
+
+In **View report**, filter by status, search for a path or diagnostic and select a row for details. At startup this button can also open an existing `Bilan-Report.json` file. Diagnostics retain the language used during conversion. The text report remains in the output directory. Choose a destination without symbolic links or junctions.
+
+Each inventoried file appears once in the JSON report. The four counts are mutually exclusive. The text report’s “Reloaded” total combines `reloaded` (no issues reported) and `partial` (issues reported). The other states are `failed` and `unverified`. General warnings appear in `warnings`. Keep reports local because they contain working paths.
+
+Append `--strict` as the last command-line argument. Exit code 0 means no issues reported, 2 means manual review required and 1 means processing failed. Without this option, completed runs with issues still return 0. In PowerShell, wait for the Windows application with `Start-Process -Wait -PassThru` and read `ExitCode`.
+
 
 ## Quick start
 

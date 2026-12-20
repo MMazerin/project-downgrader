@@ -30,9 +30,25 @@ if($withGraphs){
 $before=Get-ChildItem "$base/Sample/Content" -File -Recurse | Get-FileHash
 foreach($version in $Targets){
     $lang=if ($version -eq '5.1') {'fr'} else {'en'}
-    dotnet "$base/bin/Downgrader.dll" $project $version "$base/$version" $lang
-    if ($LASTEXITCODE) {throw "Migration UE $version"}
+    dotnet "$base/bin/Downgrader.dll" $project $version "$base/$version" $lang --strict
+    $code=$LASTEXITCODE
+    if ($code -notin 0,2) {throw "Migration UE $version"}
     $transit=(Get-Item "$base/$version/PD_*/Transit").FullName
+    $audit=Get-Content "$transit/../Bilan-Report.json" -Raw | ConvertFrom-Json
+    $inventory=Get-Content "$transit/inventory.json" -Raw | ConvertFrom-Json
+    if ($audit.schema -ne 1 -or $audit.failure -or $audit.counts.total -ne $inventory.Count -or
+        (Compare-Object $inventory $audit.packages.file) -or $audit.clean -ne ($code -eq 0)) {
+        throw "Bilan incohérent / Invalid report UE $version"
+    }
+    foreach($state in 'reloaded','partial','failed','unverified'){
+        if (@($audit.packages | Where-Object status -eq $state).Count -ne $audit.counts.$state) {
+            throw "Décompte incorrect / Invalid count UE $version · $state"
+        }
+    }
+    if ($audit.counts.failed -or $audit.counts.unverified -or
+        $audit.clean -ne (!$audit.warnings.Count -and !$audit.counts.partial)) {
+        throw "Contrôle strict / Strict check UE $version"
+    }
     $verified=Get-Content "$transit/verify.json" -Raw | ConvertFrom-Json
     $report=if ($lang -eq 'fr') {'Rapport.txt'} else {'Report.txt'}
     $details=Get-Content "$transit/../$report" -Raw

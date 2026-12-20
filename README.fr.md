@@ -1,10 +1,19 @@
 # Project Downgrader
 
-**Français** · [English](README.en.md) · [Notes de version](README.md#français) · Windows x64 · Unreal Engine 5 · 0.10.0
+**Français** · [English](README.en.md) · [Notes de version](README.md#français) · Windows x64 · Unreal Engine 5 · 0.11.0-beta.1
 
 Project Downgrader reconstruit une scène et certains Blueprints Actor dans une version antérieure d’Unreal Engine. L’application crée un projet distinct, relance l’éditeur cible et vérifie les fichiers relus sur disque. Elle laisse les originaux en place.
 
-Le [téléchargement Windows 0.2](https://github.com/MMazerin/project-downgrader/releases/tag/v0.2.0-alpha.1) est une ancienne préversion. Les fonctions décrites ici concernent les sources 0.8.
+### Notes de version 0.11.0-beta.1
+
+**Bêta de récupération sélective.** La vérification contrôle le rechargement sur disque et certaines propriétés. Elle ne garantit ni le rendu, ni la logique en jeu, ni une conversion intégrale.
+
+Dans **Voir le rapport**, choisir un état, chercher un chemin ou un diagnostic et sélectionner une ligne pour lire les détails. Au démarrage, ce bouton ouvre aussi un fichier `Bilan-Report.json` existant. Les diagnostics conservent la langue de la conversion. Le rapport texte reste disponible dans le dossier de sortie. Choisir une destination sans lien symbolique ni jonction.
+
+Chaque fichier inventorié apparaît une seule fois dans le JSON. Les quatre compteurs sont exclusifs. Le total « Relus » du rapport texte additionne `reloaded` (sans signalement) et `partial` (avec réserves). Les autres états sont `failed` et `unverified`. Les avertissements généraux figurent dans `warnings`. Garder ces fichiers en local, ils contiennent des chemins de travail.
+
+En ligne de commande, ajouter `--strict` en dernier. Code 0 si aucun écart n’a été signalé, 2 si une vérification manuelle est requise, 1 si le traitement échoue. Sans cette option, une conversion terminée avec réserves renvoie toujours 0. Avec PowerShell, attendre le programme Windows avec `Start-Process -Wait -PassThru` et lire `ExitCode`.
+
 
 ## Démarrage
 

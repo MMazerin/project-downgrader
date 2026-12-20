@@ -44,12 +44,20 @@ record Engine(Version Version, string Exe, string Id, string Family)
             if(Directory.Exists(root))
                 foreach(string dir in Directory.GetDirectories(root,"UE_5.*")) Add(dir,"Epic",null);
         }
-        using var builds=Registry.CurrentUser.OpenSubKey(@"Software\Epic Games\Unreal Engine\Builds");
-        foreach(var id in builds?.GetValueNames() ?? Array.Empty<string>())
+        try
         {
-            if(builds.GetValue(id) is not string dir || !Path.IsPathFullyQualified(dir)) continue;
-            if(id.Contains("Aximmetry",StringComparison.OrdinalIgnoreCase)) Add(dir,"Aximmetry",id);
-            if(id.StartsWith("Pixotope_",StringComparison.OrdinalIgnoreCase)) Add(dir,"Pixotope",id);
+            using var builds=Registry.CurrentUser.OpenSubKey(@"Software\Epic Games\Unreal Engine\Builds");
+            foreach(var id in builds?.GetValueNames() ?? Array.Empty<string>())
+            {
+                if(builds.GetValue(id) is not string dir || !Path.IsPathFullyQualified(dir)) continue;
+                if(id.Contains("Aximmetry",StringComparison.OrdinalIgnoreCase)) Add(dir,"Aximmetry",id);
+                if(id.StartsWith("Pixotope_",StringComparison.OrdinalIgnoreCase)) Add(dir,"Pixotope",id);
+            }
+        }
+        catch(Exception ex) when(ex is UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            // Studio registration is optional. Keep the Epic installations found on disk.
+            Debug.WriteLine(ex);
         }
         return engines.OrderBy(e=>e.Family=="Epic"?0:1).ThenByDescending(e=>e.Version).ToList();
     }
@@ -107,7 +115,7 @@ static class Migration
         return source;
     }
 
-    public static string Run(string project, string output, Engine target, Action<string> log, CancellationToken stop=default, Action<string> onReport=null)
+    public static bool Run(string project, string output, Engine target, Action<string> log, CancellationToken stop=default, Action<string> onReport=null)
     {
         var source=Source(project,Engine.Scan());
         var version=source.Version;
@@ -115,6 +123,9 @@ static class Migration
         string folder = Path.GetDirectoryName(Path.GetFullPath(project))!;
         string content = Path.Combine(folder,"Content");
         string root = Path.Combine(Path.GetFullPath(output), $"PD_{target.Version}_{Guid.NewGuid():N}"[..18]);
+        for(var dir=new DirectoryInfo(Path.GetFullPath(output));dir!=null;dir=dir.Parent)
+            if(dir.Exists && dir.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException(T("Choisis un dossier de sortie sans lien ni jonction.","Choose an output path without links or junctions."));
         if (root.StartsWith(Path.TrimEndingDirectorySeparator(folder) + "\\", StringComparison.OrdinalIgnoreCase)
             || Directory.Exists(root)) throw new Exception(T("Choisis un dossier extérieur au projet.","Choose a folder outside the project."));
         log(T("Sortie · ","Output · ") + root);
@@ -255,6 +266,7 @@ static class Migration
             return rows.GetArrayLength();
         }
         string failure=null;
+        bool clean=false;
         try
         {
             log($"2 / 4    Export · {inventory.Count} packages · {source}");
@@ -309,17 +321,27 @@ static class Migration
             var missing=new List<string>();
             var partial=new List<string>();
             var unknown=new List<string>();
-            foreach(var file in inventory)
+            var clear=new List<string>();
+            var packages=new List<object>();
+            foreach(var file in inventory.OrderBy(x=>x,StringComparer.OrdinalIgnoreCase))
             {
                 string name=file[..file.LastIndexOf('.')];
                 bool ok=verified.Contains(name);
-                if(!issues.TryGetValue(name,out var details))
-                {
-                    if(!ok) unknown.Add(name+" · "+T("Consulter les journaux dans Transit","See logs in Transit"));
-                    continue;
-                }
-                (ok ? partial : failure==null ? missing : unknown).Add(name+"\n    "+string.Join("\n    ",details));
+                bool flagged=issues.TryGetValue(name,out var details);
+                var group=ok ? (flagged ? partial : clear) : (failure==null && flagged ? missing : unknown);
+                string status=group==clear ? "reloaded" : group==partial ? "partial" : group==missing ? "failed" : "unverified";
+                string etat=group==clear ? "relu" : group==partial ? "partiel" : group==missing ? "échec" : "non vérifié";
+                details ??= ok ? new() : new(){"Voir les journaux dans Transit / See logs in Transit"};
+                packages.Add(new {file,etat,status,details});
+                group.Add(details.Count==0 ? name : name+"\n    "+string.Join("\n    ",details));
             }
+            verified.IntersectWith(inventory.Select(file=>file[..file.LastIndexOf('.')]));
+            clean=failure==null && clear.Count==inventory.Count && warnings.Count==0;
+            File.WriteAllText(Path.Combine(root,"Bilan-Report.json"),JsonSerializer.Serialize(new {
+                schema=1,source=source.Id,target=target.Id,clean,failure,warnings,
+                counts=new {total=inventory.Count,reloaded=clear.Count,partial=partial.Count,failed=missing.Count,unverified=unknown.Count},
+                packages
+            },new JsonSerializerOptions{WriteIndented=true}));
             string summary=T($"Relus {verified.Count}/{inventory.Count} · Partiels {partial.Count} · Échecs {missing.Count} · Non vérifiés {unknown.Count}",
                              $"Reloaded {verified.Count}/{inventory.Count} · Partial {partial.Count} · Failed {missing.Count} · Unverified {unknown.Count}");
             var lines=new List<string>{$"{source} → {target}",summary};
@@ -334,7 +356,7 @@ static class Migration
             Section(T("PARTIELS · À compléter dans l’éditeur","PARTIAL · Finish in the editor"),partial);
             Section(T("NON VÉRIFIÉS · Contrôler avant utilisation","UNVERIFIED · Check before use"),unknown);
             Section(T("RELUS SANS SIGNALEMENT","RELOADED WITHOUT REPORTED ISSUES"),
-                verified.Where(name=>!issues.ContainsKey(name)).OrderBy(name=>name).ToList());
+                clear);
             Section(T("POINTS À VÉRIFIER","REVIEW"),warnings);
             lines.Add(T("\nRelecture sans rendu. Tester les Blueprints en jeu, les scènes et les réglages.",
                         "\nChecked without rendering. Test Blueprint behavior in play mode, scenes and settings."));
@@ -343,7 +365,9 @@ static class Migration
             log(summary);
             foreach(var entry in missing.Concat(partial).Concat(unknown).Take(4)) log(entry.Replace("\n"," "));
             log(reportPath);
+            log(clean ? T("Relecture sans signalement. Vérifier le rendu.","Reload checks passed. Check rendering.")
+                      : T("Contrôle requis. Consulter le bilan.","Review required. See the report."));
         }
-        return root;
+        return clean;
     }
 }

@@ -6,6 +6,8 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        bool strict=args.LastOrDefault()=="--strict";
+        if(strict) args=args[..^1];
         if (args.Length is 3 or 4)
         {
             try
@@ -21,11 +23,12 @@ static class Program
                     return 0;
                 }
                 if(args.Length==4) English=args[3]=="en";
-                Migration.Run(args[0],args[2],Engine.Scan().Single(e=>e.Id==args[1]), Console.WriteLine);
-                return 0;
+                bool clean=Migration.Run(args[0],args[2],Engine.Scan().Single(e=>e.Id==args[1]), Console.WriteLine);
+                return strict && !clean ? 2 : 0;
             }
             catch(Exception e) { Console.Error.WriteLine(e); return 1; }
         }
+        if(strict || args.Length!=0) return 1;
         ApplicationConfiguration.Initialize();
         Application.Run(new Dashboard());
         return 0;
@@ -47,7 +50,7 @@ class Dashboard : Form
 
     public Dashboard()
     {
-        Text="Project Downgrader   /   0.10.0";
+        Text="Project Downgrader   /   0.11.0-beta.1";
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font=new Font("Segoe UI",10);
         BackColor=Color.FromArgb(22,28,37);
@@ -74,7 +77,7 @@ class Dashboard : Form
             Place(b,x,y,w,36,fr,en);
         }
         Place(new Label {Text="Project Downgrader",Font=new Font("Segoe UI",21,FontStyle.Bold)},27,16,365,48);
-        Place(new Label {Text="UE 5   /   0.10.0",ForeColor=mint},398,32,175,27);
+        Place(new Label {Text="UE 5   /   0.11.0-beta.1",ForeColor=mint},398,32,175,27);
         Place(language,614,27,150,30);
         language.Items.AddRange(new[]{"Français","English"});
         Place(new Label(),30,81,690,25,"Projet source   ·   Ferme le projet avant la copie","Source project   ·   Close the project before copying");
@@ -106,9 +109,9 @@ class Dashboard : Form
         start.BackColor=mint;
         start.ForeColor=BackColor;
         ButtonAt(cancel,258,407,101,"Arrêter","Stop",(_,_)=>cancellation?.Cancel());
-        ButtonAt(report,420,407,156,"Voir le rapport","View report",(_,_)=>Open(reportPath));
+        ButtonAt(report,420,407,156,"Voir le rapport","View report",(_,_)=>Review());
         ButtonAt(show,588,407,176,"Ouvrir le dossier","Open folder",(_,_)=>Open(last));
-        cancel.Enabled=report.Enabled=show.Enabled=false;
+        cancel.Enabled=show.Enabled=false;
         journal.BackColor=Color.FromArgb(13,18,24);
         journal.ForeColor=mint;
         journal.BorderStyle=BorderStyle.None;
@@ -129,6 +132,23 @@ class Dashboard : Form
             } catch(Exception ex){journal.AppendText(ex.Message);}
         };
         language.SelectedIndex=English?1:0;
+    }
+
+    void Review()
+    {
+        string file=Path.Combine(last,"Bilan-Report.json");
+        if(last=="" || !File.Exists(file))
+        {
+            using var picker=new OpenFileDialog{Filter="Bilan / Report|Bilan-Report.json"};
+            if(picker.ShowDialog(this)!=DialogResult.OK) return;
+            file=picker.FileName;
+        }
+        try
+        {
+            using var viewer=new ReviewWindow(file,this);
+            viewer.ShowDialog(this);
+        }
+        catch(Exception ex){journal.AppendText(Environment.NewLine+ex.Message);}
     }
 
     void Open(string file)
@@ -211,7 +231,7 @@ class Dashboard : Form
             foreach(Control c in Controls) c.Enabled=true;
             cancel.Enabled=false;
             cancellation.Dispose();
-            show.Enabled=report.Enabled=File.Exists(reportPath);
+            show.Enabled=File.Exists(reportPath);
         }
     }
 }
