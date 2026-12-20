@@ -1,6 +1,6 @@
 # Project Downgrader
 
-**Windows x64 · UE 5 · English / Français · 0.5.0**
+**Windows x64 · UE 5 · English / Français · 0.6.0**
 
 Recover a scene and simple Actor Blueprints from a newer Unreal Engine project in an older editor. Project Downgrader creates a separate project, rebuilds supported content, then restarts the target editor to check what actually loads. It leaves the original files in place.
 
@@ -95,3 +95,7 @@ For headless use, pass the target EngineAssociation and optionally `en` or `fr`.
 ```powershell
 dotnet bin/Release/net8.0-windows/Downgrader.dll "D:\Project\Project.uproject" 5.8 "D:\Recovery" en
 ```
+
+### Offline plugin audit
+
+Run `Downgrader.exe --audit Project.uproject new-report.txt en` (or `fr`). Lists ASCII module references found within the first 512 KiB of each map and asset under Content for plugins declared in the local Plugins directory. An empty result does not prove compatibility. No editor is launched.
