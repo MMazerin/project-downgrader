@@ -239,24 +239,43 @@ static class Migration
             if(writeGraphs && target.Id=="5.1") psi.Environment["PD_SHADER"]="1";
             if(source.Family=="Epic" && target.Family=="Epic")
                 psi.Environment["PD_MINOR"]=target.Version.Minor.ToString();
-            stop.ThrowIfCancellationRequested();
-            using var p = Process.Start(psi)!;
-            while (!p.WaitForExit(500))
+            int Execute()
             {
-                if (!stop.IsCancellationRequested) continue;
-                if (!p.HasExited) p.Kill();
-                p.WaitForExit();
                 stop.ThrowIfCancellationRequested();
+                using var p = Process.Start(psi)!;
+                while (!p.WaitForExit(500))
+                {
+                    if (!stop.IsCancellationRequested) continue;
+                    if (!p.HasExited) p.Kill();
+                    p.WaitForExit();
+                    stop.ThrowIfCancellationRequested();
+                }
+                return p.ExitCode;
             }
             string manifest = FileIn(stage+".json");
             string issuesPath=FileIn(stage+"-issues.json");
+            string stageLog=FileIn(stage+".log");
+            int code=Execute();
+            if(code!=0 && !File.Exists(manifest) && !File.Exists(issuesPath) && File.Exists(stageLog) &&
+               File.ReadLines(stageLog).Any(line=>line.Contains("no writable nodes available") &&
+                                                       line.Contains("-DDC-ForceMemoryCache")))
+            {
+                stop.ThrowIfCancellationRequested();
+                File.Move(stageLog,FileIn(stage+"-cache.log"));
+                string message=phase+T(" · Cache indisponible. Nouvel essai en mémoire.",
+                                       " · Cache unavailable. Retrying in memory.");
+                log(message);
+                warnings.Add(message);
+                psi.ArgumentList.Add("-DDC-ForceMemoryCache");
+                code=Execute();
+            }
             if(File.Exists(issuesPath))
                 foreach (var line in JsonSerializer.Deserialize<string[][]>(File.ReadAllText(issuesPath))!)
                     Issue(line[0],phase+" · "+string.Join(" · ",line.Skip(1)));
-            bool completedWithErrors=p.ExitCode==1 && File.Exists(issuesPath) &&
+            bool completedWithErrors=code==1 && File.Exists(issuesPath) &&
                 File.ReadLines(FileIn(stage+".log")).Any(line=>line.EndsWith("LogPython: PD_OK_"+stage,StringComparison.Ordinal));
-            if ((p.ExitCode != 0 && !completedWithErrors) || !File.Exists(manifest))
-                throw new Exception($"{phase} · {T("échec","failed")} ({p.ExitCode}) · {FileIn(stage+".log")}");
+            if ((code != 0 && !completedWithErrors) || !File.Exists(manifest))
+                throw new Exception($"{phase} · {T("échec","failed")} ({code}) · {stageLog}");
             if(completedWithErrors)
                 warnings.Add(phase+T(" · Unreal a signalé des erreurs. Voir "," · Unreal reported errors. See ")+FileIn(stage+".log"));
             if (File.ReadLines(FileIn(stage+".log")).Any(line=>line.Contains("No smoothing group information")))

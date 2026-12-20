@@ -4,6 +4,7 @@ import math
 import os
 import traceback
 import re
+import struct
 import unreal as u
 
 root = os.environ["PD_ROOT"]
@@ -733,6 +734,15 @@ def apply_logic(bp, row):
 
 
 def component_blueprint(obj, name, text, index):
+    inherited = "/Script/Engine.StaticMeshActor'" in next(
+        (s for s in text.splitlines() if s.startswith("   ParentClass=")), "")
+    base = {}
+    if inherited:
+        component = u.get_default_object(obj.generated_class()).static_mesh_component
+        mesh = component.static_mesh
+        base = dict(base_mesh=mesh.get_path_name() if mesh else "",
+                    base_materials=[m.get_path_name() if m else None for m in
+                                    component.get_editor_property("override_materials")])
     lib = u.SubobjectDataBlueprintFunctionLibrary
     sub = u.get_engine_subsystem(u.SubobjectDataSubsystem)
     components = {}
@@ -740,6 +750,8 @@ def component_blueprint(obj, name, text, index):
         data = lib.get_data(handle)
         part = lib.get_object_for_blueprint(data, obj)
         key = str(lib.get_variable_name(data))
+        if inherited and key in ("StaticMeshComponent", "StaticMeshComponent0"):
+            continue
         if not part or key in ("None", "DefaultSceneRoot") or key in components:
             continue
         cls = part.get_class().get_name()
@@ -748,6 +760,8 @@ def component_blueprint(obj, name, text, index):
             continue
         parent = str(lib.get_variable_name(lib.get_data(lib.get_parent_handle(data))))
         if parent == "None":
+            parent = ""
+        if inherited and parent in ("StaticMeshComponent", "StaticMeshComponent0"):
             parent = ""
         mesh = part.get_editor_property("static_mesh") if cls == "StaticMeshComponent" else None
         r = part.get_editor_property("relative_rotation")
@@ -766,13 +780,13 @@ def component_blueprint(obj, name, text, index):
             break
     for key in components.keys() - valid:
         report.append([name, key, msg("Parent absent", "Missing parent")])
-    check(any(fields[i+5] for i in range(1, len(fields), 6)),
+    check(base.get("base_mesh") or any(fields[i+5] for i in range(1, len(fields), 6)),
           msg("Aucun maillage récupérable", "No recoverable mesh"))
     report.append([name, msg("Composants compatibles. Contrôler les événements et les réglages. Archive locale",
                              "Compatible components. Check events and settings. Local archive"),
                    "shader-%s.t3d" % index])
     return dict(path=name, kind="Blueprint", fields=fields, graphs=["", ""],
-                functions=[], visual_only=True)
+                functions=[], visual_only=True, **base)
 
 
 
@@ -792,6 +806,12 @@ def blueprint_data(obj, name):
 def check_blueprint(bp, row):
     pd = helper()
     check(pd.compile_checked(bp), msg("Erreur ou avertissement de compilation", "Compile error or warning"))
+    if "base_mesh" in row:
+        c = u.get_default_object(bp.generated_class()).static_mesh_component
+        check((c.static_mesh.get_path_name() if c.static_mesh else "") == row["base_mesh"], row["path"])
+        for slot, path in enumerate(row["base_materials"]):
+            if path:
+                check(c.get_material(slot) and c.get_material(slot).get_path_name() == path, path)
     if row.get("interface") or row.get("library"):
         check(interface_signature(pd.read_functions(bp)) == interface_signature(row["functions"]),
               msg("Signature d’interface différente", "Interface signature differs"))
@@ -839,9 +859,16 @@ def rebuild_blueprint(row):
         check(assets.save_loaded_asset(bp, False), label)
         return
     factory = u.BlueprintFactory()
-    factory.set_editor_property("parent_class", u.Actor)
+    factory.set_editor_property("parent_class", u.StaticMeshActor if "base_mesh" in row else u.Actor)
     bp = check(u.AssetToolsHelpers.get_asset_tools().create_asset(label, folder, u.Blueprint, factory), label)
     check(pd.restore_actor(bp, row["fields"]), msg("Variable ou composant absent", "Missing field or component"))
+    if "base_mesh" in row:
+        c = u.get_default_object(bp.generated_class()).static_mesh_component
+        if row["base_mesh"]:
+            c.set_static_mesh(check(u.load_asset(row["base_mesh"]), row["base_mesh"]))
+        for slot, path in enumerate(row["base_materials"]):
+            if path:
+                c.set_material(slot, check(u.load_asset(path), path))
     check(pd.write_functions(bp, row["functions"]), msg("Fonction refusée", "Function rejected"))
     for index, text in enumerate(row["graphs"]):
         if text:
@@ -933,6 +960,61 @@ def compatible_packages(files):
             del candidates[p]
 
 
+def collection_data(text, suffix):
+    parent = check(re.search(r"""(?m)^   SourceMaterialCollection=.*?'"?(/Game/[^.']+)\.""", text),
+                   msg("Collection Niagara autonome", "Standalone Niagara collection"))[1]
+    namespace = check(re.search(r'(?m)^   Namespace="([^"]+)"', text), parent)[1]
+    mpc = shader_text(check(assets.load_asset(parent), parent), "mpc-"+str(suffix))
+    return dict(deps=[parent], namespace=namespace, parameters=collection_values(text, namespace, mpc))
+
+
+def collection_values(text, namespace, mpc):
+    # Type indices are process-local. Infer their meanings from the linked MPC.
+    known = {key: "float" if kind == "Scalar" else "color" for kind, key in re.findall(
+        r'(?m)^   (Scalar|Vector)Parameters\(\d+\)=.*?ParameterName="([^"]+)"', mpc)}
+    params = re.findall(r'(?m)^   Parameters\(\d+\)=\(VarData=\(([\d,]+)\),Name="([^"]+)",'
+                        r'TypeDefHandle=\(RegisteredTypeIndex=(\d+)\)', text)
+    check(params and len(params) == len(re.findall(r"(?m)^   Parameters\(", text)), namespace)
+    types, result = {}, []
+    prefix = "NPC." + namespace + "."
+    for raw, name, ident in params:
+        check(name.startswith(prefix), name)
+        kind = known.get(name[len(prefix):])
+        if kind:
+            check(types.setdefault(ident, kind) == kind, name)
+    for raw, name, ident in sorted(params, key=lambda p:p[1]):
+        kind = check(types.get(ident), name)
+        numbers = struct.unpack("<f" if kind=="float" else "<4f", bytes(map(int,raw.split(","))))
+        check(all(math.isfinite(x) for x in numbers), name)
+        result.extend([name, kind, "%.9g" % numbers if kind=="float" else "(R=%.9g,G=%.9g,B=%.9g,A=%.9g)" % numbers])
+    return result
+
+
+def graph_archive(name, kind, text, index):
+    archive = "shader-%s.t3d" % index
+    deps = sorted(set(re.findall(r"'/Game/[^'\"\r\n.]+", text)))
+    details = dict(path=name, kind=kind, archive=archive,
+                   references=[p[1:] for p in deps if p[1:] != name])
+    if kind.startswith("Niagara"):
+        details["emitters"] = re.findall(r'(?m)^   EmitterHandles\(\d+\)=\(Name="([^"]+)"', text)
+    else:
+        details["waves"] = sorted(set(re.findall(r"SoundWave'(/Game/[^.'\"\r\n]+\.[^'\"\r\n]+)'", text)))
+    manifest = "graph-%s.json" % index
+    write(manifest, details)
+    if kind == "NiagaraParameterCollection":
+        report.append([name, kind, msg("Collection liée au matériau. Vérifier les effets utilisateurs",
+                                       "Material-linked collection. Check dependent effects"), archive, manifest])
+        return dict(path=name, kind=kind, **collection_data(text, index))
+    report.append([name, kind, msg("Graphe source et références archivés. Logique non transférée",
+                                    "Source graph and references archived. Logic not transferred"), archive, manifest])
+    if kind == "MetaSoundSource" and details["waves"]:
+        cue = "/Game/PD_Audio" + name[5:]
+        return dict(path=name, kind=kind, cue=cue, waves=details["waves"],
+                    deps=[w.split(".")[0] for w in details["waves"]])
+    count = len(details.get("emitters", []))
+    raise ValueError(kind + (msg(" · Émetteurs · ", " · Emitters · ") + str(count) if count else ""))
+
+
 def export(path, index):
     if path.endswith(".umap"):
         name = path[:-5]
@@ -953,6 +1035,9 @@ def export(path, index):
         return dict(path=name, kind="Original")
     obj = check(assets.load_asset(name), name)
     kind = obj.get_class().get_name()
+    if os.getenv("PD_SHADER") and kind in ("NiagaraScript", "NiagaraEmitter", "NiagaraSystem",
+                                           "NiagaraParameterCollection", "MetaSoundSource", "MetaSoundPatch"):
+        return graph_archive(name, kind, shader_text(obj, index), index)
     if os.getenv("PD_SHADER") and (kind in resource_factories or kind=="WidgetBlueprint"):
         row = extra_data(name, kind, shader_text(obj,index))
         if kind=="WidgetBlueprint":
@@ -988,7 +1073,8 @@ def export(path, index):
                 report.append([name, msg("Contrôler les implémentations de l’interface",
                                          "Check interface implementations")])
                 return interface_data(name, text)
-            if "ParentClass=\"/Script/CoreUObject.Class'/Script/Engine.Actor'\"" in text:
+            if any("ParentClass=\"/Script/CoreUObject.Class'/Script/Engine.%s'\"" % parent in text
+                   for parent in ("Actor", "StaticMeshActor")):
                 return archive_actor(obj, name, text, index)
             report.append([name, msg("Graphe archivé dans Transit", "Graph archived in Transit"), "shader-%s.t3d" % index])
         return blueprint_data(obj, name)
@@ -1044,6 +1130,20 @@ def rebuild(row):
     name = row["path"]
     if row["kind"] == "Original":
         check(assets.load_asset(name), name)
+    elif row["kind"] == "NiagaraParameterCollection":
+        parent = check(assets.load_asset(row["deps"][0]), row["deps"][0])
+        folder, label = name.rsplit("/", 1)
+        obj = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
+            label, folder, u.NiagaraParameterCollection, u.NiagaraParameterCollectionFactoryNew()), name)
+        check(helper().fill_collection(obj, parent, row["namespace"], row["parameters"]), name)
+        check(assets.save_loaded_asset(obj, False), name)
+    elif row["kind"] == "MetaSoundSource":
+        folder, label = row["cue"].rsplit("/", 1)
+        check(not assets.does_asset_exist(row["cue"]), row["cue"])
+        cue = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
+            label, folder, u.SoundCue, u.SoundCueFactoryNew()), name)
+        check(helper().wave_selector(cue, row["waves"], False), msg("Sélecteur audio incomplet", "Incomplete audio selector"))
+        check(assets.save_loaded_asset(cue, False), row["cue"])
     elif row["kind"] in resource_factories or row["kind"]=="WidgetBlueprint":
         rebuild_extra(row)
     elif row["kind"] in ("UserDefinedEnum", "UserDefinedStruct"):
@@ -1174,6 +1274,12 @@ def scene_differences(expected, actual):
 
 def verify(row):
     name = row["path"]
+    if row["kind"] == "MetaSoundSource":
+        cue = check(assets.load_asset(row["cue"]), row["cue"])
+        check(helper().wave_selector(cue, row["waves"], True), row["cue"])
+        report.append([name, msg("Sound Cue de secours relu. Échantillons seuls",
+                                 "Fallback Sound Cue reloaded. Samples only"), str(len(row["waves"])), row["cue"]])
+        return None
     if row["kind"] == "World":
         check(levels.load_level(name), name)
         found, errors = [], []
@@ -1194,6 +1300,10 @@ def verify(row):
         if row["kind"] == "LevelSequence":
             check(sequence_data(obj) == row["animation"], msg("Clés différentes", "Key mismatch"))
         check(obj.get_class().get_name() == row["kind"], msg("Classe différente", "Class mismatch"))
+        if row["kind"] == "NiagaraParameterCollection":
+            actual = collection_data(shader_text(obj, "collection-" + str(i)), "check-" + str(i))
+            check(all(row[k] == v for k, v in actual.items()),
+                  msg("Paramètres Niagara différents", "Niagara parameter mismatch"))
         if row["kind"] in resource_factories or row["kind"]=="WidgetBlueprint":
             actual = extra_data(name, row["kind"], shader_text(obj,"resource-"+str(i)))
             if "tree" in row:
@@ -1286,7 +1396,9 @@ for i, item in enumerate(rows):
                                                  "Compiled graphs. Functions transferred"),
                                str(len(item["functions"])//3)])
         else:
-            result.append(rebuild(item) if stage == "import" else verify(item))
+            entry = rebuild(item) if stage == "import" else verify(item)
+            if entry is not None:
+                result.append(entry)
     except Exception as error:
         package = item.rsplit(".", 1)[0] if isinstance(item, str) else item["path"]
         reason = msg("Composants seuls", "Components only") if stage == "logic" else stage

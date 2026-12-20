@@ -2,6 +2,8 @@
 #include "Materials/Material.h"
 #if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
 #include "Engine/UserDefinedEnum.h"
+#include "NiagaraParameterCollection.h"
+#include "Materials/MaterialParameterCollection.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/PanelWidget.h"
 #include "Components/PanelSlot.h"
@@ -27,6 +29,19 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Actor.h"
+#include "Engine/StaticMeshActor.h"
+#include "Sound/SoundCue.h"
+#include "Sound/SoundNodeSwitch.h"
+#include "Sound/SoundNodeWavePlayer.h"
+#include "Sound/SoundWave.h"
+
+static bool PDActorParent(UBlueprint* BP)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    if (BP->ParentClass==AStaticMeshActor::StaticClass()) return true;
+#endif
+    return BP->ParentClass==AActor::StaticClass();
+}
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Modules/ModuleManager.h"
@@ -156,7 +171,7 @@ bool UPDGraphLibrary::RestoreCurve(UObject* Curve, const TArray<FString>& Lines)
 bool UPDGraphLibrary::RestoreMembers(UBlueprint* Blueprint, const TArray<FString>& Variables, const TArray<FString>& Defaults)
 {
 #if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
-    if (!Blueprint || Blueprint->ParentClass!=AActor::StaticClass() || !Blueprint->NewVariables.IsEmpty() ||
+    if (!Blueprint || (!PDActorParent(Blueprint)) || !Blueprint->NewVariables.IsEmpty() ||
         Variables.Num()!=Defaults.Num()) return false;
     FArrayProperty* P = FindFProperty<FArrayProperty>(UBlueprint::StaticClass(), TEXT("NewVariables"));
     if (!P) return false;
@@ -180,7 +195,7 @@ bool UPDGraphLibrary::RestoreMembers(UBlueprint* Blueprint, const TArray<FString
 bool UPDGraphLibrary::RestoreTimeline(UBlueprint* Blueprint, const FString& Label, const TArray<FString>& Lines, const TArray<FString>& Curves)
 {
 #if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
-    if (!Blueprint || !Blueprint->GeneratedClass || Blueprint->ParentClass!=AActor::StaticClass() ||
+    if (!Blueprint || !Blueprint->GeneratedClass || (!PDActorParent(Blueprint)) ||
         Label.IsEmpty() || Curves.IsEmpty() || Curves.Num()%2) return false;
     UTimelineTemplate* Timeline = FBlueprintEditorUtils::AddNewTimeline(Blueprint,FName(*Label));
     if (!Timeline) return false;
@@ -366,7 +381,7 @@ bool UPDGraphLibrary::CompileChecked(UBlueprint* Blueprint)
 TArray<FString> UPDGraphLibrary::DescribeActor(UBlueprint* Blueprint)
 {
     TArray<FString> Out;
-    if (!Blueprint || Blueprint->ParentClass != AActor::StaticClass() || !Blueprint->GeneratedClass)
+    if (!Blueprint || !PDActorParent(Blueprint) || !Blueprint->GeneratedClass)
         return Out;
     Out.Add(TEXT("Actor"));
     // Each field uses six strings. Keep names and GUIDs so member pins resolve.
@@ -496,4 +511,94 @@ bool UPDGraphLibrary::RestoreActor(UBlueprint* Blueprint, const TArray<FString>&
     }
     FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(Blueprint);
     return true;
+}
+
+bool UPDGraphLibrary::WaveSelector(UObject* Asset, const TArray<FString>& Paths, bool Verify)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    USoundCue* Cue=Cast<USoundCue>(Asset);
+    if (!Cue || Paths.IsEmpty() || Paths.Num()>32) return false;
+    TArray<USoundWave*> Waves;
+    for (const FString& Path : Paths)
+    {
+        if (!Path.StartsWith(TEXT("/Game/"))) return false;
+        USoundWave* Wave=LoadObject<USoundWave>(nullptr,*Path);
+        if (!Wave || Wave->Duration<=0) return false;
+        Waves.Add(Wave);
+    }
+    const FName Param(TEXT("SampleIndex"));
+    if (!Verify)
+    {
+        if (Cue->FirstNode) return false;
+        USoundNodeSwitch* Switch=Cue->ConstructSoundNode<USoundNodeSwitch>(USoundNodeSwitch::StaticClass(),false);
+        if (Waves.Num()>Switch->GetMaxChildNodes()) return false;
+        Switch->IntParameterName=Param;
+        Switch->GraphNode->NodePosX=-350;
+        int32 Index=0;
+        for (USoundWave* Wave : Waves)
+        {
+            USoundNodeWavePlayer* Player=Cue->ConstructSoundNode<USoundNodeWavePlayer>(USoundNodeWavePlayer::StaticClass(),false);
+            Player->SetSoundWave(Wave);
+            Player->GraphNode->NodePosX=-750;
+            Player->GraphNode->NodePosY=Index*170;
+            if (Index==Switch->ChildNodes.Num()) Switch->InsertChildNode(Index);
+            Switch->ChildNodes[Index++]=Player;
+        }
+        if (Switch->ChildNodes.Num()!=Waves.Num()) return false;
+        Cue->FirstNode=Switch;
+        Cue->LinkGraphNodesFromSoundNodes();
+        Cue->PostEditChange();
+    }
+    USoundNodeSwitch* Root=Cast<USoundNodeSwitch>(Cue->FirstNode);
+    if (!Root || Root->IntParameterName!=Param || Root->ChildNodes.Num()!=Waves.Num()) return false;
+    for (int32 I=0; I<Waves.Num(); ++I)
+    {
+        USoundNodeWavePlayer* Player=Cast<USoundNodeWavePlayer>(Root->ChildNodes[I]);
+        if (!Player || Player->GetSoundWave()!=Waves[I]) return false;
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool UPDGraphLibrary::FillCollection(UObject* Asset, UObject* Source, const FString& Prefix, const TArray<FString>& Entries)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    auto* NPC=Cast<UNiagaraParameterCollection>(Asset);
+    auto* MPC=Cast<UMaterialParameterCollection>(Source);
+    if (!NPC || !MPC || Prefix.IsEmpty() || Entries.IsEmpty() || Entries.Num()%3 || NPC->GetParameters().Num()) return false;
+    auto* NS=FindFProperty<FNameProperty>(NPC->GetClass(),TEXT("Namespace"));
+    auto* Link=FindFProperty<FObjectPropertyBase>(NPC->GetClass(),TEXT("SourceMaterialCollection"));
+    if (!NS || !Link) return false;
+    NPC->Modify();
+    NS->SetPropertyValue_InContainer(NPC,FName(*Prefix));
+    Link->SetObjectPropertyValue_InContainer(NPC,MPC);
+    for (int32 I=0; I<Entries.Num(); I+=3)
+    {
+        const FName Key(*Entries[I]);
+        const FString& Type=Entries[I+1];
+        const FString& Value=Entries[I+2];
+        if (Type==TEXT("float"))
+        {
+            float Scalar;
+            if (!LexTryParseString(Scalar,*Value) || !FMath::IsFinite(Scalar)) return false;
+            FNiagaraVariable V(FNiagaraTypeDefinition::GetFloatDef(),Key);
+            V.SetValue(Scalar);
+            NPC->AddParameter(V);
+        }
+        else if (Type==TEXT("color"))
+        {
+            FLinearColor Color;
+            if (!Color.InitFromString(Value)) return false;
+            FNiagaraVariable V(FNiagaraTypeDefinition::GetColorDef(),Key);
+            V.SetValue(Color);
+            NPC->AddParameter(V);
+        }
+        else return false;
+    }
+    return NPC->GetParameters().Num()==Entries.Num()/3;
+#else
+    return false;
+#endif
 }

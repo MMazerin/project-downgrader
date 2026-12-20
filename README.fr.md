@@ -1,8 +1,18 @@
 # Project Downgrader
 
-**Français** · [English](README.en.md) · [Notes de version](README.md#français) · Windows x64 · Unreal Engine 5 · 0.11.0-beta.1
+**Français** · [English](README.en.md) · [Notes de version](README.md#français) · Windows x64 · Unreal Engine 5 · 0.12.0-beta.2
 
 Project Downgrader reconstruit une scène et certains Blueprints Actor dans une version antérieure d’Unreal Engine. L’application crée un projet distinct, relance l’éditeur cible et vérifie les fichiers relus sur disque. Elle laisse les originaux en place.
+
+### Notes de version 0.12.0-beta.2
+
+Si Unreal signale au démarrage que son cache ne possède aucun emplacement accessible en écriture et recommande un cache en mémoire, le logiciel réessaie une fois. Le premier journal reste dans `Transit/*-cache.log`.
+
+Avec le module UE 5.1 correspondant et une source utilisant la passerelle texte, le logiciel traite aussi certains Blueprints dérivés de `StaticMeshActor`. Il contrôle le maillage hérité, les matériaux réaffectés, les composants compatibles et la compilation des graphes. Vérifier les branches écartées, les acteurs enfants et les effets en jeu.
+
+- **Niagara** — Les collections liées à une collection de paramètres de matériaux peuvent retrouver les scalaires et couleurs identifiés, y compris les valeurs supplémentaires dont le type est connu. La relecture compare le lien, le préfixe, les noms, les types et les valeurs. Les systèmes, émetteurs et scripts restent à reconstruire.
+- **MetaSounds** — Pour les sources ayant de 1 à 32 références directes à des Sound Waves disponibles, un Sound Cue distinct est tenté dans `/Game/PD_Audio`. Il sert à écouter les échantillons, sans recréer mixage, modulation ou déclencheurs. Le premier son est la branche par défaut. Le paramètre entier `SampleIndex` sélectionne les suivants à partir de 0. Le MetaSound reste classé en échec.
+- **Archives locales** — Dans `Transit`, chaque fichier `graph-N.json` indique le chemin source, les références détectées, les noms des émetteurs ou les échantillons trouvés. Le fichier `shader-N.t3d` conserve le texte exporté. Ces données peuvent être volumineuses et confidentielles. Les garder avec la copie de travail.
 
 ### Notes de version 0.11.0-beta.1
 

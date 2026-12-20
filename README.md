@@ -1,6 +1,6 @@
 # Project Downgrader
 
-**0.11.0-beta.1 · Windows x64 · Unreal Engine 5**
+**0.12.0-beta.2 · Windows x64 · Unreal Engine 5**
 [Guide complet en français](README.fr.md) · [Full English guide](README.en.md) · [Compilation / Build](#compilation--build)
 
 ## Français
@@ -13,6 +13,16 @@ Project Downgrader reconstruit les éléments compatibles d’un projet Unreal E
 2. Sauvegarder et fermer le projet. Travailler hors antenne. Prévoir plusieurs fois la taille de Content en espace libre.
 3. Lancer `Downgrader.exe`, sélectionner le fichier `.uproject`, une version antérieure et un chemin local court hors du projet. Le premier lancement se fait en français. Le choix de langue est mémorisé.
 4. Lire `Rapport.txt` ou `Report.txt`. Ouvrir `Recovered/Recovered.uproject` avec l’éditeur cible. Charger les cartes, vérifier les matériaux et tester les événements en jeu.
+
+### Notes de version 0.12.0-beta.2
+
+Si Unreal signale au démarrage que son cache ne possède aucun emplacement accessible en écriture et recommande un cache en mémoire, le logiciel réessaie une fois. Le premier journal reste dans `Transit/*-cache.log`.
+
+Avec le module UE 5.1 correspondant et une source utilisant la passerelle texte, le logiciel traite aussi certains Blueprints dérivés de `StaticMeshActor`. Il contrôle le maillage hérité, les matériaux réaffectés, les composants compatibles et la compilation des graphes. Vérifier les branches écartées, les acteurs enfants et les effets en jeu.
+
+- **Niagara** — Les collections liées à une collection de paramètres de matériaux peuvent retrouver les scalaires et couleurs identifiés, y compris les valeurs supplémentaires dont le type est connu. La relecture compare le lien, le préfixe, les noms, les types et les valeurs. Les systèmes, émetteurs et scripts restent à reconstruire.
+- **MetaSounds** — Pour les sources ayant de 1 à 32 références directes à des Sound Waves disponibles, un Sound Cue distinct est tenté dans `/Game/PD_Audio`. Il sert à écouter les échantillons, sans recréer mixage, modulation ou déclencheurs. Le premier son est la branche par défaut. Le paramètre entier `SampleIndex` sélectionne les suivants à partir de 0. Le MetaSound reste classé en échec.
+- **Archives locales** — Dans `Transit`, chaque fichier `graph-N.json` indique le chemin source, les références détectées, les noms des émetteurs ou les échantillons trouvés. Le fichier `shader-N.t3d` conserve le texte exporté. Ces données peuvent être volumineuses et confidentielles. Les garder avec la copie de travail.
 
 ### Notes de version 0.11.0-beta.1
 
@@ -60,6 +70,16 @@ Project Downgrader rebuilds supported Unreal Engine 5 content in an older editor
 2. Back up and close the project. Work offline from live production. Allocate several times the size of Content in free disk space.
 3. Launch `Downgrader.exe`, choose the `.uproject`, an older version and a short local output path outside the project. The first launch defaults to French. The language choice is saved.
 4. Read `Rapport.txt` or `Report.txt`. Open `Recovered/Recovered.uproject` with the target editor. Load the maps, inspect materials and test events in play mode.
+
+### Release notes 0.12.0-beta.2
+
+If Unreal reports no writable cache nodes on startup and recommends an in-memory cache, the tool retries once. The initial log remains in `Transit/*-cache.log`.
+
+With a matching UE 5.1 helper and a source using the text bridge, the tool also handles selected Blueprints derived from `StaticMeshActor`. It checks inherited meshes, material overrides, supported components and graph compilation. Test skipped branches, child actors and effects in play mode.
+
+- **Niagara** — Material-linked parameter collections can recover identified scalars and colors, including additional values of known types. Reload checks compare the link, namespace, names, types and values. Systems, emitters and scripts still require reconstruction.
+- **MetaSounds** — For sources with 1 to 32 direct references to available Sound Waves, the tool attempts a separate Sound Cue under `/Game/PD_Audio`. It previews samples without restoring mixing, modulation or triggers. The first sound is the default branch. The integer parameter `SampleIndex` selects subsequent sounds starting at 0. The MetaSound remains classified as failed.
+- **Local archives** — In `Transit`, each `graph-N.json` records the source path, detected references and emitter names or samples found. The `shader-N.t3d` file retains the exported text. These files can be large and confidential. Keep them with the working copy.
 
 ### Release notes 0.11.0-beta.1
 

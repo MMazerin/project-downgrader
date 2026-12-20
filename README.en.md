@@ -2,9 +2,19 @@
 
 [Français](README.fr.md) · **English** · [Release notes](README.md#english)
 
-**Windows x64 · UE 5 · English / Français · 0.11.0-beta.1**
+**Windows x64 · UE 5 · English / Français · 0.12.0-beta.2**
 
 Recover a scene and simple Actor Blueprints from a newer Unreal Engine project in an older editor. Project Downgrader creates a separate project, rebuilds supported content, then restarts the target editor to check what actually loads. It leaves the original files in place.
+
+### Release notes 0.12.0-beta.2
+
+If Unreal reports no writable cache nodes on startup and recommends an in-memory cache, the tool retries once. The initial log remains in `Transit/*-cache.log`.
+
+With a matching UE 5.1 helper and a source using the text bridge, the tool also handles selected Blueprints derived from `StaticMeshActor`. It checks inherited meshes, material overrides, supported components and graph compilation. Test skipped branches, child actors and effects in play mode.
+
+- **Niagara** — Material-linked parameter collections can recover identified scalars and colors, including additional values of known types. Reload checks compare the link, namespace, names, types and values. Systems, emitters and scripts still require reconstruction.
+- **MetaSounds** — For sources with 1 to 32 direct references to available Sound Waves, the tool attempts a separate Sound Cue under `/Game/PD_Audio`. It previews samples without restoring mixing, modulation or triggers. The first sound is the default branch. The integer parameter `SampleIndex` selects subsequent sounds starting at 0. The MetaSound remains classified as failed.
+- **Local archives** — In `Transit`, each `graph-N.json` records the source path, detected references and emitter names or samples found. The `shader-N.t3d` file retains the exported text. These files can be large and confidential. Keep them with the working copy.
 
 ### Release notes 0.11.0-beta.1
 
