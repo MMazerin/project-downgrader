@@ -2,7 +2,7 @@
 
 [Français](README.fr.md) · **English** · [Release notes](README.md#english)
 
-**Windows x64 · UE 5 · English / Français · 0.9.0**
+**Windows x64 · UE 5 · English / Français · 0.10.0**
 
 Recover a scene and simple Actor Blueprints from a newer Unreal Engine project in an older editor. Project Downgrader creates a separate project, rebuilds supported content, then restarts the target editor to check what actually loads. It leaves the original files in place.
 
@@ -20,6 +20,9 @@ Recover a scene and simple Actor Blueprints from a newer Unreal Engine project i
 
 | Content | Coverage |
 | --- | --- |
+| Decals and fog | Decal material, size, visibility, transform and sort order. Basic exponential fog settings. Reports identify actors and properties that differ. |
+| UMG interfaces targeting UE 5.1 | Standard control hierarchy and supported styling properties. Check slots and resource references. Events, bindings, animations and custom controls are excluded. |
+| Supporting assets targeting UE 5.1 | Material parameter collections, 2D, cube and volume render targets, runtime virtual textures, physical materials, sound classes and audio buses. Audio links are restored after creation. Review rejected settings and check behavior in the engine. |
 | Static meshes and simple levels | FBX geometry and loaded StaticMeshActor labels, mesh references and world transforms |
 | Actor Blueprints | Direct children of Actor, event pages, local macro graphs, construction script, simple functions, primitive variables, scene and static mesh components. Requires matching native helpers at both ends. |
 | UE 5.1 without a source helper | Rebuilds compatible Blueprint interfaces and checks function signatures. For direct Actor children, preserves eligible scene and static mesh components as visual assemblies. The tool attempts compatible event graphs, variables, functions and float timelines. Check instance overrides, missing branches and dependencies in the report. |

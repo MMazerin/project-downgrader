@@ -1,5 +1,6 @@
 """Runs inside the editor, once per engine and once more to verify from disk."""
 import json
+import math
 import os
 import traceback
 import re
@@ -237,7 +238,10 @@ lights = {"PointLight": ["attenuation_radius", "source_radius"],
           "SpotLight": ["attenuation_radius", "inner_cone_angle", "outer_cone_angle"],
           "RectLight": ["attenuation_radius", "source_width", "source_height"],
           "DirectionalLight": []}
-supported = set(lights) | {"CameraActor", "StaticMeshActor"}
+supported = set(lights) | {"CameraActor", "StaticMeshActor", "DecalActor", "ExponentialHeightFog"}
+decal_props = ("sort_order", "fade_screen_size", "fade_start_delay", "fade_duration", "visible")
+fog_props = ("fog_density", "fog_height_falloff", "fog_max_opacity", "start_distance",
+             "fog_cutoff_distance", "enable_volumetric_fog")
 
 
 def actor_kind(actor):
@@ -257,6 +261,15 @@ def snapshot(a):
         data["mesh"] = mesh.get_path_name().split(".")[0]
         data["overrides"] = [m.get_path_name().split(".")[0] if m else None
                              for m in a.static_mesh_component.get_editor_property("override_materials")]
+    elif kind == "DecalActor":
+        c = a.get_component_by_class(u.DecalComponent)
+        mat = c.get_editor_property("decal_material")
+        data["material"] = mat.get_path_name().split(".")[0] if mat else ""
+        data["size"] = xyz(c.get_editor_property("decal_size"))
+        data["settings"] = {p: c.get_editor_property(p) for p in decal_props}
+    elif kind == "ExponentialHeightFog":
+        c = a.get_component_by_class(u.ExponentialHeightFogComponent)
+        data["settings"] = {p: c.get_editor_property(p) for p in fog_props}
     elif kind == "Blueprint":
         data["blueprint"] = a.get_class().get_path_name().split(".")[0]
     elif kind in lights:
@@ -273,6 +286,8 @@ def snapshot(a):
 
 def spawn(data):
     kind = data["kind"]
+    if kind == "DecalActor" and data["material"]:
+        mat = check(u.load_asset(data["material"]), data["material"])
     cls = (assets.load_blueprint_class(data["blueprint"]) if kind == "Blueprint" else getattr(u, kind))
     check(cls, data.get("blueprint", kind))
     a = check(actors.spawn_actor_from_class(cls, u.Vector(*data["location"]),
@@ -284,6 +299,14 @@ def spawn(data):
         for index, path in enumerate(data["overrides"]):
             if path:
                 a.static_mesh_component.set_material(index, check(assets.load_asset(path), path))
+    elif kind in ("DecalActor", "ExponentialHeightFog"):
+        c = a.get_component_by_class(u.DecalComponent if kind == "DecalActor" else u.ExponentialHeightFogComponent)
+        if kind == "DecalActor":
+            if data["material"]:
+                c.set_decal_material(mat)
+            c.set_editor_property("decal_size", u.Vector(*data["size"]))
+        for key, value in data["settings"].items():
+            c.set_editor_property(key, value)
     elif kind in lights or kind == "CameraActor":
         c = a.get_component_by_class(u.LightComponent if kind in lights else u.CameraComponent)
         for key, value in data["settings"].items():
@@ -385,6 +408,150 @@ def interface_signature(functions):
                 pins.append(tuple(re.findall(r'(?:PinName|PinCategory|PinSubCategory|DesiredPinDirection)="?([^",)]+)', line)))
         result.append((label, guid, sorted(pins)))
     return sorted(result)
+
+
+
+resource_factories = {
+    "MaterialParameterCollection": "MaterialParameterCollectionFactoryNew",
+    "TextureRenderTarget2D": "TextureRenderTargetFactoryNew",
+    "TextureRenderTargetCube": "TextureRenderTargetCubeFactoryNew",
+    "TextureRenderTargetVolume": "TextureRenderTargetVolumeFactoryNew",
+    "PhysicalMaterial": "PhysicalMaterialFactoryNew",
+    "AudioBus": "AudioBusFactory", "SoundClass": "SoundClassFactory",
+    "RuntimeVirtualTexture": "RuntimeVirtualTextureFactory"}
+resource_props = set("""StateId ScalarParameters VectorParameters SizeX SizeY SizeZ AddressX AddressY
+    ClearColor RenderTargetFormat SRGB bHDR bSupportsUAV TargetGamma MipGenSettings
+    TileCount TileSize TileBorderSize MaterialType Properties ParentClass ChildClasses
+    Friction Density Restitution SurfaceType AudioBusChannels""".split())
+control_props = set("""Text ColorAndOpacity Font ShadowOffset ShadowColorAndOpacity Justification
+    AutoWrapText WrapTextAt MinDesiredWidth Brush Visibility RenderOpacity RenderTransform
+    RenderTransformPivot bIsEnabled bIsVariable Clipping Padding HorizontalAlignment VerticalAlignment
+    Size LayoutData bAutoSize ZOrder WidthOverride HeightOverride bOverride_WidthOverride
+    bOverride_HeightOverride Stretch StretchDirection Background BrushColor ContentColorAndOpacity
+    WidgetStyle Value MinValue MaxValue StepSize IsChecked CheckedState FlowDirectionPreference
+    bFlipForRightToLeftFlowDirection bIsVolatile BackgroundColor Style""".split())
+
+
+def fields_from_text(lines, allowed):
+    result = []
+    for line in lines:
+        match = re.fullmatch(r"(\w+)(?:\((\d+)\))?=(.+)", line.strip())
+        if match and match[1] in allowed:
+            result.append([match[1], int(match[2] or -1), match[3]])
+    return result
+
+
+def widget_tree(text):
+    classes, controls, slots = {}, {}, {}
+    root, stack = "", []
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("Begin Object "):
+            key = re.search(r'Name="([^"]+)"', s)
+            stack.append(key[1] if key else "")
+            if len(stack) >= 3 and stack[1] == "WidgetTree":
+                typ = re.search(r"Class=(\S+)", s)
+                if typ:
+                    classes[tuple(stack)] = typ[1]
+            continue
+        if s == "End Object":
+            if stack:
+                stack.pop()
+            continue
+        if len(stack) < 2 or stack[1] != "WidgetTree":
+            continue
+        ref = re.search(r"""'(?:[^']*:WidgetTree\.)?"?([^'"]+)"?'""", s)
+        if len(stack) == 2 and s.startswith("RootWidget=") and ref:
+            root = ref[1]
+        elif len(stack) == 3 and tuple(stack) in classes:
+            node = controls.setdefault(stack[2], dict(cls=classes[tuple(stack)], props=[], children=[]))
+            if s.startswith("Slots(") and ref:
+                node["children"].append(ref[1].split(".")[-1])
+            node["props"].extend(fields_from_text([s], control_props))
+        elif len(stack) == 4:
+            slot = slots.setdefault((stack[2], stack[3]), dict(props=[], child=""))
+            if s.startswith("Content=") and ref:
+                slot["child"] = ref[1].split(".")[-1]
+            slot["props"].extend(fields_from_text([s], control_props))
+    ordered, visited = [], set()
+    def visit(label, parent, props):
+        if label in visited or label not in controls:
+            return
+        visited.add(label)
+        entry = controls[label]
+        if not entry["cls"].startswith("/Script/UMG."):
+            return
+        ordered.append([label, entry["cls"].split(".")[-1], parent, entry["props"], props])
+        for child in entry["children"]:
+            slot = slots.get((label, child))
+            if slot:
+                visit(slot["child"], label, slot["props"])
+    visit(root, "", [])
+    return ordered, sorted(controls.keys() - {n[0] for n in ordered})
+
+
+def extra_data(name, kind, text):
+    if kind == "WidgetBlueprint":
+        tree, skipped = widget_tree(text)
+        check(tree, msg("Arbre UMG absent", "Missing UMG hierarchy"))
+        return dict(path=name, kind=kind, tree=tree, skipped=skipped)
+    props = fields_from_text([x[3:] for x in text.splitlines() if re.match(r"^   \w", x)], resource_props)
+    deps = re.findall(r"ParentClass=.*?SoundClass'(/Game/[^.']+)\.", text)
+    return dict(path=name, kind=kind, props=props, deps=deps)
+
+
+def comparable_fields(props):
+    normalized = {}
+    for key, index, value in props:
+        # UE 5.1 quotes the asset path rather than the full object reference.
+        value = re.sub(r"""(/Script/[\w.]+)'"([^"]+)"'""", lambda m: '"'+m[1]+"'"+m[2]+"'"+'"', value)
+        if key == "Text":
+            value = re.sub(r'^NSLOCTEXT\("[^"]*",\s*"[^"]*",\s*', 'LABEL(', value)
+        if key == "Font":
+            value = re.sub(r'(\bSize=\d+)\.0+(?=[,)])', r'\1', value)
+        normalized[(key, index)] = value
+    return normalized
+
+
+def finish_sound_classes(rows):
+    # Children cannot be resolved during initial parent creation.
+    for row in rows:
+        if row["kind"] != "SoundClass":
+            continue
+        links = [p for p in row["props"] if p[0] == "ChildClasses"]
+        if not links:
+            continue
+        try:
+            obj = check(assets.load_asset(row["path"]), row["path"])
+            for key, index, value in links:
+                check(helper().set_asset_field(obj, False, key, index, value), value)
+            check(assets.save_loaded_asset(obj, False), row["path"])
+        except Exception as exc:
+            report.append([row["path"], msg("Classe audio enfant absente", "Missing child sound class"), str(exc)])
+
+
+def rebuild_extra(row):
+    name, kind = row["path"], row["kind"]
+    folder, label = name.rsplit("/", 1)
+    factory = "WidgetBlueprintFactory" if kind == "WidgetBlueprint" else resource_factories[kind]
+    obj = check(u.AssetToolsHelpers.get_asset_tools().create_asset(
+        label, folder, getattr(u, kind), getattr(u, factory)()), name)
+    pd = helper()
+    def assign(owner, fields, slot=False):
+        for key, index, value in fields:
+            if not pd.set_asset_field(owner, slot, key, index, value):
+                report.append([name, owner.get_name(), key, msg("Propriété refusée", "Property rejected")])
+    if kind == "WidgetBlueprint":
+        items = {}
+        for label, cls, parent, fields, slot in row["tree"]:
+            item = check(pd.create_control(obj, items[parent] if parent else None, cls, label), label)
+            items[label] = item
+            assign(item, fields)
+            assign(item, slot, True)
+        check(pd.compile_checked(obj), name)
+    else:
+        assign(obj, [p for p in row["props"] if p[0] != "ChildClasses"])
+    check(assets.save_loaded_asset(obj, False), name)
 
 
 
@@ -776,6 +943,17 @@ def export(path, index):
         return dict(path=name, kind="Original")
     obj = check(assets.load_asset(name), name)
     kind = obj.get_class().get_name()
+    if os.getenv("PD_SHADER") and (kind in resource_factories or kind=="WidgetBlueprint"):
+        row = extra_data(name, kind, shader_text(obj,index))
+        if kind=="WidgetBlueprint":
+            report.append([name, msg("Mise en page UMG. Événements, liaisons et animations exclus.",
+                                     "UMG layout. Events, bindings and animations excluded.")])
+            for label in row["skipped"]:
+                report.append([name, label, msg("Contrôle exclu", "Control skipped")])
+        else:
+            report.append([name, msg("Réglages transférés. Vérifier le comportement.",
+                                     "Settings transferred. Check behavior.")])
+        return row
     if os.getenv("PD_SHADER") and kind in ("CurveFloat", "CurveVector", "CurveLinearColor"):
         return dict(path=name, kind=kind, lines=check(curve_lines(shader_text(obj,index)),name))
     if os.getenv("PD_SHADER") and kind in ("UserDefinedEnum", "UserDefinedStruct"):
@@ -856,6 +1034,8 @@ def rebuild(row):
     name = row["path"]
     if row["kind"] == "Original":
         check(assets.load_asset(name), name)
+    elif row["kind"] in resource_factories or row["kind"]=="WidgetBlueprint":
+        rebuild_extra(row)
     elif row["kind"] in ("UserDefinedEnum", "UserDefinedStruct"):
         rebuild_type(row)
     elif row["kind"] in ("CurveFloat", "CurveVector", "CurveLinearColor"):
@@ -942,21 +1122,60 @@ def rebuild(row):
     return row
 
 
+def same_orientation(left, right):
+    def quaternion(rotation):
+        roll, pitch, yaw = [math.radians(angle) / 2 for angle in rotation]
+        sr, sp, sy = map(math.sin, (roll, pitch, yaw))
+        cr, cp, cy = map(math.cos, (roll, pitch, yaw))
+        return (sr*cp*cy-cr*sp*sy, cr*sp*cy+sr*cp*sy,
+                cr*cp*sy-sr*sp*cy, cr*cp*cy+sr*sp*sy)
+    dot = sum(a*b for a,b in zip(quaternion(left), quaternion(right)))
+    return abs(dot) >= math.cos(math.radians(0.001) / 2)
+
+
+def scene_differences(expected, actual):
+    def rounded(v):
+        if isinstance(v, list):
+            return [rounded(x) for x in v]
+        if isinstance(v, dict):
+            return {k: rounded(x) for k, x in v.items()}
+        return round(v, 3) or 0 if isinstance(v, float) else v
+    pool = {}
+    for actor in actual:
+        pool.setdefault((actor["kind"], actor["label"]), []).append(actor)
+    for actor in expected:
+        candidates = pool.get((actor["kind"], actor["label"]), [])
+        if not candidates:
+            yield actor["label"], msg("Acteur absent", "Missing actor")
+            continue
+        def diff(other):
+            return [k for k in sorted(set(actor) | set(other)) if
+                    (not same_orientation(actor[k], other[k]) if k == "rotation"
+                     else rounded(actor.get(k)) != rounded(other.get(k)))]
+        best = min(candidates, key=lambda a: len(diff(a)))
+        candidates.remove(best)
+        fields = diff(best)
+        if fields:
+            yield actor["label"], msg("Écarts", "Differences") + " · " + ", ".join(fields)
+    for (_, label), unmatched in pool.items():
+        for _ in unmatched:
+            yield label, msg("Acteur supplémentaire", "Extra actor")
+
+
 def verify(row):
     name = row["path"]
     if row["kind"] == "World":
         check(levels.load_level(name), name)
-        found = [snapshot(a) for a in actors.get_all_level_actors()
-                 if actor_kind(a) in supported or actor_kind(a) == "Blueprint"]
-        def normalized(d):
-            def rounded(v):
-                if isinstance(v, list):
-                    return [rounded(x) for x in v]
-                if isinstance(v, dict):
-                    return {k: rounded(x) for k, x in v.items()}
-                return round(v, 3) or 0 if isinstance(v, float) else v
-            return json.dumps(rounded(d), sort_keys=True)
-        check(sorted(map(normalized, found)) == sorted(map(normalized, row["actors"])),
+        found, errors = [], []
+        for a in actors.get_all_level_actors():
+            if actor_kind(a) in supported or actor_kind(a) == "Blueprint":
+                try:
+                    found.append(snapshot(a))
+                except Exception as exc:
+                    errors.append((a.get_actor_label(), str(exc)))
+        errors.extend(scene_differences(row["actors"], found))
+        report.extend([[name, label, detail] for label, detail in errors])
+        check(not errors,
               msg("Acteurs, références ou transformations différents", "Actors, references or transforms differ"))
     else:
         obj = check(assets.load_asset(name), name)
@@ -965,6 +1184,21 @@ def verify(row):
         if row["kind"] == "LevelSequence":
             check(sequence_data(obj) == row["animation"], msg("Clés différentes", "Key mismatch"))
         check(obj.get_class().get_name() == row["kind"], msg("Classe différente", "Class mismatch"))
+        if row["kind"] in resource_factories or row["kind"]=="WidgetBlueprint":
+            actual = extra_data(name, row["kind"], shader_text(obj,"resource-"+str(i)))
+            if "tree" in row:
+                check(helper().compile_checked(obj), name)
+                check([n[:3] for n in actual["tree"]] == [n[:3] for n in row["tree"]],
+                      msg("Hiérarchie UMG différente", "UMG hierarchy differs"))
+                for source_node, target_node in zip(row["tree"], actual["tree"]):
+                    for j in (3, 4):
+                        before = comparable_fields(source_node[j])
+                        after = comparable_fields(target_node[j])
+                        diff = sorted({k[0] for k in before.keys() | after.keys() if before.get(k) != after.get(k)})
+                        if diff:
+                            report.append([name, source_node[0], msg("Style à vérifier", "Check style"), ", ".join(diff)])
+            elif comparable_fields(actual["props"]) != comparable_fields(row["props"]):
+                report.append([name, msg("Réglages différents", "Settings differ")])
         if "lines" in row:
             check(canonical_curve(curve_lines(shader_text(obj,"curve-"+str(i)))) == canonical_curve(row["lines"]),
                   msg("Clés de courbe différentes", "Curve keys differ"))
@@ -1048,6 +1282,8 @@ for i, item in enumerate(rows):
         reason = msg("Composants seuls", "Components only") if stage == "logic" else stage
         report.append([package, reason, str(error)] if stage == "logic" else [package, str(error)])
         u.log_warning(traceback.format_exc())
+if stage == "import":
+    finish_sound_classes(result)
 if stage == "import" and any(r.get("logic") for r in result):
     write("logic-request.json", True)
 write(stage + "-issues.json", report)

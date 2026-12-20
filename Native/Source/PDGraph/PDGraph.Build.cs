@@ -7,5 +7,7 @@ public class PDGraph : ModuleRules
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine" });
         PrivateDependencyModuleNames.AddRange(new[] { "UnrealEd", "BlueprintGraph", "KismetCompiler" });
+        if (Target.Version.MajorVersion == 5 && Target.Version.MinorVersion == 1)
+            PrivateDependencyModuleNames.Add("UMG");
     }
 }

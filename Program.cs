@@ -47,7 +47,7 @@ class Dashboard : Form
 
     public Dashboard()
     {
-        Text="Project Downgrader   /   0.9.0";
+        Text="Project Downgrader   /   0.10.0";
         Icon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font=new Font("Segoe UI",10);
         BackColor=Color.FromArgb(22,28,37);
@@ -74,7 +74,7 @@ class Dashboard : Form
             Place(b,x,y,w,36,fr,en);
         }
         Place(new Label {Text="Project Downgrader",Font=new Font("Segoe UI",21,FontStyle.Bold)},27,16,365,48);
-        Place(new Label {Text="UE 5   /   0.9.0",ForeColor=mint},398,32,175,27);
+        Place(new Label {Text="UE 5   /   0.10.0",ForeColor=mint},398,32,175,27);
         Place(language,614,27,150,30);
         language.Items.AddRange(new[]{"Français","English"});
         Place(new Label(),30,81,690,25,"Projet source   ·   Ferme le projet avant la copie","Source project   ·   Close the project before copying");

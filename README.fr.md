@@ -1,6 +1,6 @@
 # Project Downgrader
 
-**Français** · [English](README.en.md) · [Notes de version](README.md#français) · Windows x64 · Unreal Engine 5 · 0.9.0
+**Français** · [English](README.en.md) · [Notes de version](README.md#français) · Windows x64 · Unreal Engine 5 · 0.10.0
 
 Project Downgrader reconstruit une scène et certains Blueprints Actor dans une version antérieure d’Unreal Engine. L’application crée un projet distinct, relance l’éditeur cible et vérifie les fichiers relus sur disque. Elle laisse les originaux en place.
 
@@ -18,6 +18,9 @@ Le [téléchargement Windows 0.2](https://github.com/MMazerin/project-downgrader
 
 | Contenu | Portée et limites |
 | --- | --- |
+| Décalques et brouillard | Matériau, taille, visibilité, transformation et tri des décalques. Réglages de base du brouillard exponentiel. Le rapport identifie les acteurs et propriétés en écart. |
+| Interfaces UMG vers UE 5.1 | Hiérarchie des contrôles standard et propriétés de style compatibles. Vérifier les emplacements et les références aux ressources. Les événements, les liaisons, les animations et les contrôles personnalisés restent exclus. |
+| Ressources vers UE 5.1 | Collections de paramètres de matériaux, cibles de rendu 2D, cube et volume, textures virtuelles à l’exécution, matériaux physiques, classes et bus audio. Les liens audio sont restaurés après création. Vérifier les options refusées et le comportement dans le moteur. |
 | Maillages statiques et niveaux simples | Géométrie FBX, libellés, références de maillage et transformations mondiales des StaticMeshActor chargés |
 | Blueprints directement dérivés d’Actor | Pages d’événements, macros locales, script de construction, fonctions simples, variables élémentaires, composants de scène et de maillage statique. Modules natifs compatibles aux deux extrémités. |
 | UE 5.1 sans module source | Reconstruction des interfaces Blueprint compatibles et contrôle des signatures. Assemblage visuel des composants éligibles des enfants directs d’Actor. Le logiciel tente de transférer les graphes événementiels, variables, fonctions et timelines à pistes flottantes compatibles. Vérifier les surcharges d’instance, branches et dépendances absentes dans le rapport. |

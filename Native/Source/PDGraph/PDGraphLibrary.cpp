@@ -2,6 +2,9 @@
 #include "Materials/Material.h"
 #if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
 #include "Engine/UserDefinedEnum.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/PanelWidget.h"
+#include "Components/PanelSlot.h"
 #include "Engine/TimelineTemplate.h"
 #include "Factories.h"
 #include "Curves/CurveFloat.h"
@@ -31,6 +34,63 @@
 #include "HAL/FileManager.h"
 
 IMPLEMENT_MODULE(FDefaultModuleImpl, PDGraph)
+
+UObject* UPDGraphLibrary::CreateControl(UBlueprint* Blueprint, UObject* Parent, const FString& Kind, const FString& Label)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    if (!Blueprint || Label.IsEmpty() || Kind.IsEmpty()) return nullptr;
+    UWidgetTree* Tree=FindObject<UWidgetTree>(Blueprint,TEXT("WidgetTree"));
+    UClass* Class=FindObject<UClass>(nullptr,*(TEXT("/Script/UMG.")+Kind));
+    if (!Tree || !Class || !Class->IsChildOf(UWidget::StaticClass()) ||
+        Class->HasAnyClassFlags(CLASS_Abstract) || FindObject<UObject>(Tree,*Label)) return nullptr;
+    UPanelWidget* Panel=Cast<UPanelWidget>(Parent);
+    if (Parent && (!Panel || Panel->GetOuter()!=Tree)) return nullptr;
+    UWidget* Control=Tree->ConstructWidget<UWidget>(Class,FName(*Label));
+    if (!Control) return nullptr;
+    if (Panel)
+    {
+        if (!Panel->AddChild(Control)) return nullptr;
+    }
+    else Tree->RootWidget=Control;
+    return Control;
+#else
+    return nullptr;
+#endif
+}
+
+bool UPDGraphLibrary::SetAssetField(UObject* Asset, bool Slot, const FString& Field, int32 Index, const FString& Value)
+{
+#if ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION == 1
+    if (!IsValid(Asset) || Index < -1 || Index>4096) return false;
+    if (Slot)
+    {
+        UWidget* Control=Cast<UWidget>(Asset);
+        if (!Control || !Control->Slot) return false;
+        Asset=Control->Slot;
+    }
+    static const TSet<FString> Types={TEXT("MaterialParameterCollection"),TEXT("TextureRenderTarget2D"),
+        TEXT("TextureRenderTargetVolume"),TEXT("TextureRenderTargetCube"),TEXT("RuntimeVirtualTexture"),
+        TEXT("SoundClass"),TEXT("AudioBus"),TEXT("PhysicalMaterial")};
+    if (!Types.Contains(Asset->GetClass()->GetName()) && !Asset->IsA<UWidget>() && !Asset->IsA<UPanelSlot>()) return false;
+    FProperty* P=Asset->GetClass()->FindPropertyByName(FName(*Field));
+    if (!P || P->HasAnyPropertyFlags(CPF_Transient|CPF_Deprecated|CPF_InstancedReference)) return false;
+    void* Address=P->ContainerPtrToValuePtr<void>(Asset);
+    if (Index>=0)
+    {
+        FArrayProperty* Array=CastField<FArrayProperty>(P);
+        if (!Array || (Field!=TEXT("ScalarParameters") && Field!=TEXT("VectorParameters") &&
+            Field!=TEXT("ChildClasses"))) return false;
+        FScriptArrayHelper Helper(Array,Address);
+        Helper.ExpandForIndex(Index);
+        Address=Helper.GetRawPtr(Index);
+        P=Array->Inner;
+    }
+    const TCHAR* End=P->ImportText_Direct(*Value,Address,Asset,PPF_None);
+    return End && !*End;
+#else
+    return false;
+#endif
+}
 
 // For a complete graph the editor's clipboard path would rename existing
 // timelines and custom events. Keep the serialized identities instead.

@@ -9,6 +9,10 @@ class PDGRAPH_API UPDGraphLibrary : public UBlueprintFunctionLibrary
     GENERATED_BODY()
 public:
     UFUNCTION(BlueprintCallable, Category="Downgrader")
+    static UObject* CreateControl(UBlueprint* Blueprint, UObject* Parent, const FString& Kind, const FString& Label);
+    UFUNCTION(BlueprintCallable, Category="Downgrader")
+    static bool SetAssetField(UObject* Asset, bool Slot, const FString& Field, int32 Index, const FString& Value);
+    UFUNCTION(BlueprintCallable, Category="Downgrader")
     static bool RestoreCurve(UObject* Curve, const TArray<FString>& Lines);
     UFUNCTION(BlueprintCallable, Category="Downgrader")
     static bool RestoreMembers(UBlueprint* Blueprint, const TArray<FString>& Variables, const TArray<FString>& Defaults);

@@ -1,6 +1,6 @@
 # Project Downgrader
 
-**0.9.0 · Windows x64 · Unreal Engine 5**
+**0.10.0 · Windows x64 · Unreal Engine 5**
 [Guide complet en français](README.fr.md) · [Full English guide](README.en.md) · [Compilation / Build](#compilation--build)
 
 ## Français
@@ -13,6 +13,12 @@ Project Downgrader reconstruit les éléments compatibles d’un projet Unreal E
 2. Sauvegarder et fermer le projet. Travailler hors antenne. Prévoir plusieurs fois la taille de Content en espace libre.
 3. Lancer `Downgrader.exe`, sélectionner le fichier `.uproject`, une version antérieure et un chemin local court hors du projet. Le premier lancement se fait en français. Le choix de langue est mémorisé.
 4. Lire `Rapport.txt` ou `Report.txt`. Ouvrir `Recovered/Recovered.uproject` avec l’éditeur cible. Charger les cartes, vérifier les matériaux et tester les événements en jeu.
+
+### Notes de version 0.10.0
+
+Les cartes récupèrent les décalques compatibles, leur matériau, leur taille et leur ordre de tri, ainsi que certains réglages du brouillard exponentiel. Le contrôle des scènes compare les orientations avec une tolérance de 0,001° et indique les acteurs et propriétés en écart. Deux écritures différentes du même angle sont acceptées.
+
+Vers UE 5.1 avec le module correspondant, la reconstruction UMG porte sur la hiérarchie des contrôles standard et certaines propriétés de présentation. Vérifier les polices, textures, emplacements et styles à l’écran. Les animations, les événements, les contrôles personnalisés et les liaisons dynamiques ne sont pas reconstruits. Les ressources auxiliaires sont vérifiées séparément après sauvegarde.
 
 ### Notes de version 0.9.0
 
@@ -42,6 +48,12 @@ Project Downgrader rebuilds supported Unreal Engine 5 content in an older editor
 2. Back up and close the project. Work offline from live production. Allocate several times the size of Content in free disk space.
 3. Launch `Downgrader.exe`, choose the `.uproject`, an older version and a short local output path outside the project. The first launch defaults to French. The language choice is saved.
 4. Read `Rapport.txt` or `Report.txt`. Open `Recovered/Recovered.uproject` with the target editor. Load the maps, inspect materials and test events in play mode.
+
+### Release notes 0.10.0
+
+Maps recover compatible decals, their materials, sizes and sort order, plus selected exponential fog settings. Scene checks compare orientations within 0.001° and identify the affected actors and properties. Different representations of the same angle are accepted.
+
+For UE 5.1 with the matching helper, UMG recovery covers standard control hierarchies and selected presentation properties. Inspect fonts, textures, slots and styling on screen. Animations, events, custom controls and dynamic bindings are excluded. Supporting assets are checked separately after saving.
 
 ### Release notes 0.9.0
 
