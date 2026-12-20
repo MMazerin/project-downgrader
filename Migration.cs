@@ -195,6 +195,8 @@ static class Migration
             warnings.Add(dir+" · "+count+T(" fichiers conservés dans Porting. Non activés. Autres formats exclus.",
                                             " files preserved in Porting. Not enabled. Other formats excluded."));
         }
+        foreach(var item in PluginAudit.Scan(Path.Combine(root,"Snapshot"),stop,Path.Combine(root,"Porting")))
+            Issue(item.package[..item.package.LastIndexOf('.')],item.reason);
         if(target.Family!="Epic")
             warnings.Add(T("Plateau expérimental. Reconfigurer caméras, tracking, entrées et sorties.",
                            "Experimental broadcast target. Reconfigure cameras, tracking, inputs and outputs."));

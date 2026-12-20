@@ -10,6 +10,16 @@ static class Program
         {
             try
             {
+                if(args[0]=="--audit")
+                {
+                    if(!File.Exists(args[1]) || !args[1].EndsWith(".uproject",StringComparison.OrdinalIgnoreCase))
+                        throw new FileNotFoundException(args[1]);
+                    if(args.Length==4) English=args[3]=="en";
+                    using var output=new StreamWriter(new FileStream(args[2],FileMode.CreateNew,FileAccess.Write));
+                    foreach(var item in PluginAudit.Scan(Path.GetDirectoryName(Path.GetFullPath(args[1]))!,default))
+                        output.WriteLine(item.package+" · "+item.reason);
+                    return 0;
+                }
                 if(args.Length==4) English=args[3]=="en";
                 Migration.Run(args[0],args[2],Engine.Scan().Single(e=>e.Id==args[1]), Console.WriteLine);
                 return 0;
